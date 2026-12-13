@@ -1,0 +1,92 @@
+# Order workers: one image, two deployments, two Kafka consumer groups (docs/02 §2.5).
+# Checkout workers wait on the PSP; payment-result workers apply one transaction per
+# result, so a slow PSP cannot delay confirmations. For each group keep
+# replicas × WORKER_CONSUMERS = partitions of its topic (6).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: order-worker, namespace: ticketing, labels: {app: order-worker}}
+spec:
+  replicas: 2   # × WORKER_CONSUMERS 3 = 6 = partitions of checkout.commands
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}   # deploys never drop capacity
+  selector: {matchLabels: {app: order-worker}}
+  template:
+    metadata:
+      labels: {app: order-worker}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      # > WORKER_SHUTDOWN_SEC + 5 s; SIGTERM reaches the binary (PID 1, exec-form command)
+      terminationGracePeriodSeconds: 35
+      enableServiceLinks: false
+      containers:
+        - name: worker
+          image: ticketing/app:dev
+          imagePullPolicy: Never
+          command: [order-worker]
+          args: [-group=checkout]   # topic checkout.commands, group checkout-workers
+          env:
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://tempo:4318"}
+            - {name: TRACE_SAMPLE_RATIO, value: "0.01"}   # new traces kept; journeys, errors and slow requests always
+            - {name: REDIS_ADDR, value: "redis:6379"}
+            - {name: KAFKA_BROKERS, value: "kafka:9092"}
+            - {name: DYNAMODB_ENDPOINT, value: "http://dynamodb:8000"}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: local-credentials, key: postgres-password}}
+            - {name: POSTGRES_URL, value: "postgres://ticketing:$(POSTGRES_PASSWORD)@postgres:5432/ticketing"}
+            - {name: WORKER_CONSUMERS, value: "3"}     # Kafka group members in this pod
+            - {name: WORKER_CONCURRENCY, value: "32"}  # messages in flight per consumer
+            - {name: WORKER_PG_POOL, value: "32"}      # this group's own PostgreSQL pool limit per pod
+            - {name: WORKER_RETRY_MAX, value: "5"}     # temporary errors: retries, then dead-letter
+            - {name: WORKER_RETRY_MAX_SEC, value: "60"}
+            - {name: PSP_LATENCY_MS, value: "60"}
+            - {name: PSP_TIMEOUT_BEFORE_CHARGE_RATE, value: "0.02"}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 3}
+          resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: "1", memory: 256Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: payment-result-worker, namespace: ticketing, labels: {app: payment-result-worker}}
+spec:
+  replicas: 1   # × WORKER_CONSUMERS 6 = 6 = partitions of payment.events
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}   # deploys never drop capacity
+  selector: {matchLabels: {app: payment-result-worker}}
+  template:
+    metadata:
+      labels: {app: payment-result-worker}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      # > WORKER_SHUTDOWN_SEC + 5 s; SIGTERM reaches the binary (PID 1, exec-form command)
+      terminationGracePeriodSeconds: 35
+      enableServiceLinks: false
+      containers:
+        - name: worker
+          image: ticketing/app:dev
+          imagePullPolicy: Never
+          command: [order-worker]
+          args: [-group=payment-result]   # topic payment.events, group payment-result-workers
+          env:
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://tempo:4318"}
+            - {name: TRACE_SAMPLE_RATIO, value: "0.01"}   # new traces kept; journeys, errors and slow requests always
+            - {name: REDIS_ADDR, value: "redis:6379"}
+            - {name: KAFKA_BROKERS, value: "kafka:9092"}
+            - {name: DYNAMODB_ENDPOINT, value: "http://dynamodb:8000"}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: local-credentials, key: postgres-password}}
+            - {name: POSTGRES_URL, value: "postgres://ticketing:$(POSTGRES_PASSWORD)@postgres:5432/ticketing"}
+            - {name: WORKER_CONSUMERS, value: "6"}
+            - {name: WORKER_CONCURRENCY, value: "8"}   # own window: one transaction per result
+            - {name: WORKER_PG_POOL, value: "8"}
+            - {name: WORKER_RETRY_MAX, value: "5"}
+            - {name: WORKER_RETRY_MAX_SEC, value: "60"}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 3}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+---
+# Two pods: a node drain takes one at a time, so a checkout consumer is always in the group.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: order-worker, namespace: ticketing}
+spec: {maxUnavailable: 1, selector: {matchLabels: {app: order-worker}}}
+---
+# payment-result-worker: single replica locally, so no PodDisruptionBudget here (with one pod it would block every
+# node drain). The production overlay sets replicas >= 2 and a budget of maxUnavailable: 1.

@@ -1,0 +1,82 @@
+# Purchase service: reserve, checkout, order status (docs/02 §2.6). One deployment,
+# three request pools. No `replicas:` on purpose: the HPA owns the count, so Argo CD and
+# the autoscaler never fight.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: purchase-service, namespace: ticketing, labels: {app: purchase-service}}
+spec:
+  selector: {matchLabels: {app: purchase-service}}
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}   # deploys never drop capacity
+  template:
+    metadata:
+      labels: {app: purchase-service}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      # > SHUTDOWN_DELAY_SEC + SHUTDOWN_DRAIN_SEC + 5 s; SIGTERM reaches the binary (PID 1, exec-form command)
+      terminationGracePeriodSeconds: 25
+      enableServiceLinks: false
+      containers:
+        - name: api
+          image: ticketing/app:dev
+          imagePullPolicy: Never      # built locally into colima's docker
+          command: [purchase-service]
+          env:
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://tempo:4318"}
+            - {name: TRACE_SAMPLE_RATIO, value: "0.01"}   # new traces kept; journeys, errors and slow requests always
+            - {name: REDIS_ADDR, value: "redis:6379"}
+            - {name: KAFKA_BROKERS, value: "kafka:9092"}
+            - {name: DYNAMODB_ENDPOINT, value: "http://dynamodb:8000"}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: local-credentials, key: postgres-password}}
+            - {name: POSTGRES_URL, value: "postgres://ticketing:$(POSTGRES_PASSWORD)@postgres:5432/ticketing"}
+            - {name: INITIAL_STOCK, value: "50000"}
+            - {name: HOLD_TTL_SEC, value: "60"}
+            - {name: USER_LIMIT, value: "2"}
+            - {name: ADMIT_RATE, value: "200"}
+            - {name: POOL_RESERVE, value: "256"}   # in-flight limit per pod, per request pool
+            - {name: POOL_WRITE, value: "256"}
+            - {name: POOL_STATUS, value: "256"}
+            - {name: AUTH_PUBLIC_KEY_FILE, value: /etc/auth/public.pem}   # verify only: no signing key here
+            - {name: AUTH_PURCHASE_GRACE_SEC, value: "2700"}
+            - name: ADMIN_TOKEN
+              valueFrom: {secretKeyRef: {name: local-credentials, key: admin-token}}
+          volumeMounts: [{name: auth-public-key, mountPath: /etc/auth, readOnly: true}]
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 2, failureThreshold: 2}
+          # Liveness catches a hung process only: generous, so CPU starvation in a spike never restarts serving pods.
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+      volumes: [{name: auth-public-key, secret: {secretName: auth-public-key}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: purchase-service, namespace: ticketing}
+spec: {selector: {app: purchase-service}, ports: [{port: 8080}]}
+---
+# Scale on CPU because k3s ships metrics-server. The proposal scales on RPS and
+# in-flight requests (docs/03); that needs prometheus-adapter, skipped here.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: purchase-service, namespace: ticketing}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: purchase-service}
+  minReplicas: 2
+  maxReplicas: 8
+  # The HPA takes the larger of the two: in-flight reserve requests per pod (load, seen
+  # before CPU saturates; via prometheus-adapter) and CPU as a backstop. 64 of the 256-slot
+  # pool is an assumption: scale out well before a pod starts shedding.
+  metrics:
+    - type: Pods
+      pods: {metric: {name: reserve_inflight_requests}, target: {type: AverageValue, averageValue: "64"}}
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 60}}
+  behavior:
+    scaleUp:   {stabilizationWindowSeconds: 0, policies: [{type: Pods, value: 3, periodSeconds: 15}]}   # steady steps: a 6-CPU laptop VM chokes if 8 pods start at once
+    scaleDown: {stabilizationWindowSeconds: 60, policies: [{type: Pods, value: 2, periodSeconds: 30}]}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: purchase-service, namespace: ticketing}
+spec: {minAvailable: 1, selector: {matchLabels: {app: purchase-service}}}

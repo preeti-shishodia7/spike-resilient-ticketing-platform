@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flash Sale Emulator</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎟</text></svg>">
+<style>
+:root{
+  --bg:#07080d; --panel:#0e111a; --panel2:#121725; --line:#1f2638; --text:#e6e9f2; --mut:#8a93a8;
+  --cyan:#3ee6ff; --violet:#a46bff; --lime:#7dff9b; --amber:#ffc24b; --rose:#ff5d7a; --blue:#5b8cff;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+  background:radial-gradient(1200px 600px at 10% -10%,#3ee6ff14,transparent 60%),radial-gradient(900px 500px at 100% 0%,#a46bff18,transparent 60%),
+  linear-gradient(#ffffff05 1px,transparent 1px) 0 0/100% 32px, linear-gradient(90deg,#ffffff05 1px,transparent 1px) 0 0/32px 100%}
+header{position:relative;z-index:1;display:flex;align-items:center;gap:18px;padding:18px 28px;border-bottom:1px solid var(--line);overflow:hidden}
+#stream{position:absolute;inset:0;width:100%;height:100%;opacity:.55;pointer-events:none}
+.brand{position:relative;display:flex;align-items:center;gap:12px}
+.logo{width:34px;height:34px;border-radius:10px;background:conic-gradient(from 200deg,var(--cyan),var(--violet),var(--rose),var(--cyan));
+  box-shadow:0 0 24px #3ee6ff55;animation:spin 8s linear infinite}
+@keyframes spin{to{filter:hue-rotate(360deg)}}
+h1{margin:0;font-size:18px;letter-spacing:.3px}
+h1 small{display:block;color:var(--mut);font-weight:400;font-size:12px}
+.pill{position:relative;padding:5px 12px;border-radius:999px;border:1px solid var(--line);background:#0b0e16cc;font-size:12px;color:var(--mut);display:flex;gap:8px;align-items:center}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mut)}
+.dot.on{background:var(--lime);box-shadow:0 0 10px var(--lime);animation:pulse 1.6s infinite}
+.dot.off{background:var(--rose);box-shadow:0 0 10px var(--rose)}
+@keyframes pulse{50%{opacity:.45}}
+.links{position:relative;margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.links a{color:var(--text);text-decoration:none;font-size:12px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#0b0e16cc;transition:.2s}
+.links a:hover{border-color:var(--cyan);box-shadow:0 0 0 3px #3ee6ff22;transform:translateY(-1px)}
+main{position:relative;z-index:1;display:grid;grid-template-columns:repeat(12,1fr);gap:16px;padding:20px 28px 40px}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:16px;padding:16px 18px;position:relative;overflow:hidden;
+  animation:rise .6s cubic-bezier(.2,.8,.2,1) both}
+.card::after{content:"";position:absolute;inset:-1px;border-radius:16px;pointer-events:none;background:linear-gradient(120deg,transparent 40%,#ffffff0d 50%,transparent 60%) -200% 0/200% 100%;animation:sheen 7s infinite}
+@keyframes sheen{to{background-position:200% 0}}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}}
+.card h2{margin:0 0 12px;font-size:12px;letter-spacing:1.4px;text-transform:uppercase;color:var(--mut);display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;line-height:1.4}
+.card h2 .tag{margin-left:auto;font-size:10px;letter-spacing:.6px;padding:2px 8px;border-radius:6px;background:#ffffff0a;color:var(--mut)}
+.c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
+main>*{min-width:0}
+main>.card{display:flex;flex-direction:column}
+.card .grow{flex:1 1 auto}
+.scrollx{overflow-x:auto}
+@media(min-width:981px) and (max-width:1400px){.m6{grid-column:span 6}.m12{grid-column:span 12}}
+@media(max-width:980px){.c3,.c4,.c5,.c6,.c7,.c8,.m6,.m12{grid-column:span 12}}
+.kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:16px}
+@media(max-width:980px){.kpis{grid-template-columns:repeat(3,1fr)}}
+.kpi{padding:14px 16px}
+.kpi .v{font:600 30px/1.1 var(--mono);letter-spacing:-.5px;transition:color .3s}
+.kpi .l{color:var(--mut);font-size:12px;margin-top:4px}
+.kpi .spark{height:28px;width:100%;margin-top:8px;display:block}
+.grad-cyan{background:linear-gradient(90deg,var(--cyan),var(--blue));-webkit-background-clip:text;background-clip:text;color:transparent}
+.grad-vio{background:linear-gradient(90deg,var(--violet),var(--rose));-webkit-background-clip:text;background-clip:text;color:transparent}
+.grad-lime{background:linear-gradient(90deg,var(--lime),var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent}
+.grad-amb{background:linear-gradient(90deg,var(--amber),var(--rose));-webkit-background-clip:text;background-clip:text;color:transparent}
+label{display:block;font-size:12px;color:var(--mut);margin:10px 0 6px}
+input[type=text],input[type=number]{width:100%;background:#0a0d15;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px 11px;font:13px var(--mono);outline:none;transition:.2s}
+input:focus{border-color:var(--cyan);box-shadow:0 0 0 3px #3ee6ff22}
+input[type=range]{width:100%;accent-color:var(--cyan)}
+.row{display:flex;gap:8px;align-items:center}
+.row>*{flex:1}
+button{position:relative;overflow:hidden;border:0;border-radius:10px;padding:10px 14px;font-weight:600;font-size:13px;cursor:pointer;color:#061018;
+  background:linear-gradient(135deg,var(--cyan),var(--blue));transition:transform .15s, box-shadow .2s, filter .2s}
+button:hover{transform:translateY(-1px);box-shadow:0 8px 24px #3ee6ff33}
+button:active{transform:translateY(1px) scale(.98)}
+button:disabled{filter:grayscale(1) brightness(.6);cursor:not-allowed;transform:none;box-shadow:none}
+button.ghost{background:#ffffff0a;color:var(--text);border:1px solid var(--line)}
+button.vio{background:linear-gradient(135deg,var(--violet),var(--rose));color:#fff}
+button.lime{background:linear-gradient(135deg,var(--lime),var(--cyan))}
+button.danger{background:linear-gradient(135deg,var(--rose),#ff8a5b);color:#fff}
+.ripple{position:absolute;border-radius:50%;background:#ffffff88;transform:scale(0);animation:rip .6s ease-out;pointer-events:none}
+@keyframes rip{to{transform:scale(4);opacity:0}}
+.mono{font-family:var(--mono)}
+.muted{color:var(--mut)}
+/* journey stepper */
+.steps{display:flex;gap:6px;margin:14px 0 6px}
+.step{flex:1;text-align:center;font-size:11px;color:var(--mut);position:relative;padding-top:30px}
+.step::before{content:attr(data-i);position:absolute;top:0;left:50%;transform:translateX(-50%);width:24px;height:24px;border-radius:50%;display:grid;place-items:center;
+  background:#0a0d15;border:1px solid var(--line);font:600 11px var(--mono);transition:.4s}
+.step::after{content:"";position:absolute;top:12px;left:calc(50% + 14px);right:calc(-50% + 14px);height:2px;background:var(--line)}
+.step:last-child::after{display:none}
+.step.done{color:var(--text)}
+.step.done::before{background:var(--lime);color:#061018;border-color:var(--lime);box-shadow:0 0 14px #7dff9b88}
+.step.done::after{background:linear-gradient(90deg,var(--lime),var(--cyan))}
+.step.active::before{border-color:var(--cyan);box-shadow:0 0 0 4px #3ee6ff22;animation:pulse 1s infinite}
+.step.fail::before{background:var(--rose);border-color:var(--rose);color:#fff}
+.result{margin-top:12px;padding:12px;border-radius:12px;background:#0a0d15;border:1px solid var(--line);font:12px/1.5 var(--mono);white-space:pre-wrap;min-height:86px;max-height:170px;overflow:auto}
+.ring{width:120px;height:120px;margin:4px auto 0;display:block}
+/* inventory */
+.bar{height:18px;border-radius:9px;background:#0a0d15;border:1px solid var(--line);overflow:hidden;display:flex}
+.bar>div{height:100%;transition:width .8s cubic-bezier(.2,.8,.2,1)}
+.legend{display:flex;gap:14px;margin-top:10px;font-size:12px;color:var(--mut);flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.badges{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.badge{font-size:12px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#0a0d15;display:flex;gap:6px;align-items:center}
+.badge.good{border-color:#7dff9b55;color:var(--lime)}
+.badge.bad{border-color:#ff5d7a77;color:var(--rose);animation:shake .5s}
+@keyframes shake{25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}
+/* pods */
+.pods{display:flex;flex-wrap:wrap;gap:12px;min-height:108px;align-items:flex-start;padding:4px 0}
+.pod{width:84px;height:96px;border-radius:14px;background:#0a0d15;border:1px solid var(--line);position:relative;overflow:hidden;display:flex;flex-direction:column;
+  align-items:center;justify-content:flex-end;padding:8px 4px;font:10px var(--mono);color:var(--mut);animation:podIn .7s cubic-bezier(.2,1.4,.4,1) both}
+.pod .fill{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(0deg,#3ee6ff55,#a46bff22);transition:height .8s cubic-bezier(.2,.8,.2,1)}
+.pod .fill.hot{background:linear-gradient(0deg,#ff5d7a77,#ffc24b33)}
+.pod .ico{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:28px;height:28px;border-radius:8px;border:2px solid var(--cyan);box-shadow:0 0 16px #3ee6ff55}
+.pod .cpu{position:relative;font:600 15px var(--mono);color:var(--text)}
+.pod .nm{position:relative}
+.pod.pending .ico{border-color:var(--amber);box-shadow:0 0 16px #ffc24b66;animation:pulse .9s infinite}
+.pod.leaving{animation:podOut .6s forwards}
+@keyframes podIn{from{opacity:0;transform:scale(.3) translateY(20px)}}
+@keyframes podOut{to{opacity:0;transform:scale(.3)}}
+.hpa{display:flex;gap:18px;margin-top:10px;font-size:12px;color:var(--mut)}
+.hpa b{font:600 18px var(--mono);color:var(--text);display:block}
+canvas.chart{width:100%;height:170px;display:block}
+.presets{display:flex;gap:8px;margin-top:6px}
+.presets button{flex:1;padding:8px}
+.counts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.count{background:#0a0d15;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.count b{display:block;font:600 16px var(--mono)}
+.count span{font-size:11px;color:var(--mut)}
+.log{height:250px;overflow:auto;font:12px/1.6 var(--mono);display:flex;flex-direction:column-reverse}
+.log div{animation:slide .4s ease both;border-left:2px solid var(--line);padding-left:10px;margin:2px 0}
+.log .t{color:var(--mut)}
+.log .ok{border-color:var(--lime)} .log .warn{border-color:var(--amber)} .log .err{border-color:var(--rose)} .log .scale{border-color:var(--violet)} .log .trace{border-color:var(--cyan);color:#b8c2d8}
+.log .trace i{color:var(--mut);font-style:normal}
+.dlq{width:100%;border-collapse:collapse;font:11px/1.5 var(--mono);margin-top:10px}.dlq th,.dlq td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top}.dlq th{color:var(--mut);font-weight:500}.dlq td.e{color:var(--rose);max-width:360px;word-break:break-word}.dlq button{padding:2px 8px;font-size:11px}
+@keyframes slide{from{opacity:0;transform:translateX(-10px)}}
+.toast{position:fixed;right:24px;bottom:24px;z-index:9;background:#121725;border:1px solid var(--line);border-left:3px solid var(--cyan);padding:12px 16px;border-radius:12px;
+  box-shadow:0 20px 50px #000a;animation:rise .4s both;max-width:380px}
+.flow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--mut);margin-top:10px}
+.flow span{padding:4px 8px;border-radius:6px;background:#0a0d15;border:1px solid var(--line)}
+select{width:100%;background:#0a0d15;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px 11px;font:13px var(--mono);outline:none}
+/* order-status polling strip */
+.polls{display:flex;gap:4px;flex-wrap:wrap;min-height:16px;margin-top:10px;align-items:center}
+.polls i{width:10px;height:10px;border-radius:3px;background:var(--line);animation:podIn .35s cubic-bezier(.2,1.4,.4,1) both;position:relative}
+.polls i[data-s=ACCEPTED]{background:#5b8cff}.polls i[data-s=PENDING]{background:var(--amber)}
+.polls i[data-s=ACTION_REQUIRED]{background:var(--violet);box-shadow:0 0 8px var(--violet)}
+.polls i[data-s=CONFIRMED]{background:var(--lime);box-shadow:0 0 10px var(--lime)}.polls i[data-s=FAILED]{background:var(--rose)}
+.polls i[data-s=QUEUE]{background:#3ee6ff66}.polls i[data-s=ADMITTED]{background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+.pollnote{font:11px var(--mono);color:var(--mut);margin-top:6px;min-height:16px}
+/* bank modal */
+.modal{position:fixed;inset:0;z-index:20;display:none;place-items:center;background:#03050acc;backdrop-filter:blur(6px)}
+.modal.open{display:grid;animation:rise .35s both}
+.modal .box{width:min(440px,92vw);height:min(640px,90vh);border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 40px 120px #000,0 0 0 1px #a46bff44,0 0 60px #a46bff33;display:flex;flex-direction:column;background:#0e111a}
+.modal .bar2{display:flex;align-items:center;gap:8px;padding:8px 12px;font:11px var(--mono);color:var(--mut);border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden}
+.modal .bar2 b{color:var(--lime)} .modal .bar2 a{margin-left:auto;color:var(--cyan)}
+.modal iframe{flex:1;border:0;width:100%;background:#fff}
+/* scheduled drop timeline */
+.tl{position:relative;height:46px;margin:14px 0 6px;border-radius:10px;background:#0a0d15;border:1px solid var(--line);overflow:hidden;display:flex}
+.tl>div{height:100%;display:grid;place-items:center;font:10px var(--mono);color:#061018;font-weight:700;white-space:nowrap;overflow:hidden}
+.tl .pw{background:linear-gradient(90deg,#a46bff,#5b8cff)}.tl .ld{background:linear-gradient(90deg,#ffc24b,#ff5d7a)}.tl .bl{background:linear-gradient(90deg,#3ee6ff55,#7dff9b55);color:var(--text)}
+.tl .needle{position:absolute;top:-2px;bottom:-2px;width:2px;background:#fff;box-shadow:0 0 12px #fff;transition:left 1s linear}
+.tlx{display:flex;justify-content:space-between;font:10px var(--mono);color:var(--mut)}
+.phase{font:600 26px/1.1 var(--mono);margin-top:8px}
+.phase small{display:block;font:11px var(--mono);color:var(--mut);margin-top:4px}
+</style>
+</head>
+<body>
+<header>
+  <canvas id="stream"></canvas>
+  <div class="brand"><div class="logo"></div><h1>Flash Sale Emulator<small>waiting room → Redis gate → Kafka → PostgreSQL → PSP · autoscaled on k3s</small></h1></div>
+  <div class="pill"><span class="dot" id="apiDot"></span><span id="apiState">connecting…</span></div>
+  <div class="links">
+    <a href="http://localhost:3000" target="_blank">📈 Grafana</a>
+    <a href="http://localhost:8088" target="_blank">🐙 Argo CD</a>
+    <a href="http://localhost:8082" target="_blank">🧵 Kafka UI</a>
+    <a href="http://localhost:5050" target="_blank">🐘 pgAdmin</a>
+    <a href="http://localhost:8001" target="_blank">🗂 DynamoDB</a>
+    <a href="http://localhost:5540" target="_blank">🟥 RedisInsight</a>
+    <a href="http://localhost:9090" target="_blank">🔥 Prometheus</a>
+  </div>
+</header>
+
+<main>
+  <section class="c12 kpis">
+    <div class="card kpi"><div class="v grad-cyan mono" id="kRps">0</div><div class="l">requests / s (server)</div><canvas class="spark" id="sRps"></canvas></div>
+    <div class="card kpi"><div class="v grad-vio mono" id="kP99">–</div><div class="l">p99 latency · SLO 500 ms</div><canvas class="spark" id="sP99"></canvas></div>
+    <div class="card kpi"><div class="v grad-lime mono" id="kPods">–</div><div class="l">purchase-service pods running</div><canvas class="spark" id="sPods"></canvas></div>
+    <div class="card kpi"><div class="v grad-amb mono" id="kCpu">–</div><div class="l">API CPU (cores, all pods)</div><canvas class="spark" id="sCpu"></canvas></div>
+    <div class="card kpi"><div class="v grad-cyan mono" id="kAvail">–</div><div class="l">units available</div><canvas class="spark" id="sAvail"></canvas></div>
+    <div class="card kpi"><div class="v grad-vio mono" id="kSold">–</div><div class="l">units sold (confirmed)</div><canvas class="spark" id="sSold"></canvas></div>
+  </section>
+
+  <!-- Buyer journey -->
+  <section class="card c4 m6">
+    <h2>🧍 Buyer journey <span class="tag">manual test</span></h2>
+    <div class="row"><div><label>user_id</label><input type="text" id="uid"></div><div><label>password (10+ chars)</label><input type="password" id="pw" value="demo-password-1"></div>
+      <div style="max-width:110px"><label>turnstile_token</label><input type="text" id="bot" value="demo-pass"></div></div>
+    <div class="row" style="margin-top:6px">
+      <button id="bSignup" class="ghost">0a · Sign up</button><button id="bSignin" class="ghost">0b · Sign in</button>
+      <button id="bRefresh" class="ghost" disabled>Refresh token</button><button id="b401" class="ghost">401 demo</button>
+    </div>
+    <div class="pollnote" id="authnote">not signed in · the Turnstile stand-in accepts only "demo-pass"; anything else is refused (fail closed)</div>
+    <div class="row"><div style="max-width:70px"><label>Qty</label><input type="number" id="qty" value="1" min="1" max="10"></div>
+      <div style="flex:1.4"><label>Payment</label><select id="method"><option value="card_otp">Card + bank OTP</option><option value="upi">UPI approve</option><option value="card">Card, no challenge</option></select></div></div>
+    <div class="steps" id="steps">
+      <div class="step" data-i="1">Queue</div><div class="step" data-i="2">Hold</div><div class="step" data-i="3">Kafka</div><div class="step" data-i="4">Order</div><div class="step" data-i="5">Bank</div><div class="step" data-i="6">Paid</div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="bJoin" class="ghost">1 · Queue</button>
+      <button id="bHold" class="ghost">2 · Reserve</button>
+      <button id="bPay" class="ghost" disabled>3 · Checkout</button>
+    </div>
+    <button id="bAll" class="vio" style="width:100%;margin-top:8px">▶ Run the whole journey</button>
+    <div class="polls" id="polls"></div><div class="pollnote" id="pollnote">each square = one poll (queue status, then order status)</div>
+    <svg class="ring" viewBox="0 0 120 120" id="ring">
+      <circle cx="60" cy="60" r="50" fill="none" stroke="#1f2638" stroke-width="8"/>
+      <circle id="ringArc" cx="60" cy="60" r="50" fill="none" stroke="url(#rg)" stroke-width="8" stroke-linecap="round" stroke-dasharray="314" stroke-dashoffset="314" transform="rotate(-90 60 60)" style="transition:stroke-dashoffset .9s linear"/>
+      <defs><linearGradient id="rg"><stop offset="0" stop-color="#3ee6ff"/><stop offset="1" stop-color="#a46bff"/></linearGradient></defs>
+      <text id="ringTxt" x="60" y="58" text-anchor="middle" fill="#e6e9f2" font-family="ui-monospace,Menlo" font-size="20" font-weight="600">–</text>
+      <text id="ringSub" x="60" y="78" text-anchor="middle" fill="#8a93a8" font-size="10">no hold</text>
+    </svg>
+    <div class="result" id="out">Run the whole journey, or step through it.
+With "Card + bank OTP" or "UPI" the order parks at ACTION_REQUIRED and a demo bank page opens; approve, decline or let it time out.</div>
+  </section>
+
+  <!-- Inventory -->
+  <section class="card c4 m6">
+    <h2>📦 Inventory & correctness <span class="tag">Redis gate vs PostgreSQL record</span></h2>
+    <div class="bar" id="invBar"><div id="bAvail" style="background:linear-gradient(90deg,#3ee6ff,#5b8cff)"></div><div id="bHeld" style="background:linear-gradient(90deg,#ffc24b,#ff8a5b)"></div><div id="bSold" style="background:linear-gradient(90deg,#a46bff,#ff5d7a)"></div></div>
+    <div class="legend"><span><i style="background:#3ee6ff"></i>available <b class="mono" id="lAvail">–</b></span><span><i style="background:#ffc24b"></i>held <b class="mono" id="lHeld">–</b></span><span><i style="background:#a46bff"></i>sold <b class="mono" id="lSold">–</b></span><span>total <b class="mono" id="lTotal">–</b></span></div>
+    <div class="badges" id="badges"></div>
+    <div class="counts">
+      <div class="count"><b id="oConf">0</b><span>orders confirmed</span></div>
+      <div class="count"><b id="oFail">0</b><span>orders failed</span></div>
+      <div class="count"><b id="oPend">0</b><span>orders pending</span></div>
+      <div class="count"><b id="hWait">0</b><span>holds unpaid</span></div>
+      <div class="count"><b id="qJoined">0</b><span>joined queue</span></div>
+      <div class="count"><b id="hTtl">–</b><span>hold TTL (s)</span></div>
+    </div>
+    <label>Reset sale with stock</label>
+    <div class="row"><input type="number" id="stock" value="50000"><button class="danger" id="bReset">Reset sale</button></div>
+  </section>
+
+  <!-- Chaos -->
+  <section class="card c4 m12">
+    <h2>🌩 Chaos: payment provider <span class="tag">unknown outcome · status query · breaker</span></h2>
+    <label>timeout_before_charge_rate <b class="mono" id="vFail">2%</b></label>
+    <input type="range" id="fail" min="0" max="100" value="2">
+    <label>timeout_after_charge_rate <b class="mono" id="vAfter">0%</b></label>
+    <input type="range" id="after" min="0" max="100" value="0">
+    <label>latency_ms <b class="mono" id="vLat">60 ms</b></label>
+    <input type="range" id="lat" min="10" max="1000" value="60" step="10">
+    <div class="row" style="margin-top:12px"><button class="vio" id="bChaos">Apply to workers</button><button class="ghost" id="bHeal">Heal</button></div>
+    <div class="flow"><span>charge times out (400 ms)</span>→<span>status query by idempotency key</span>→<span>paid: CONFIRMED · no payment / declined: FAILED, units back · no answer: UNKNOWN, hold kept, retried until the deadline, then NEEDS_REVIEW</span></div>
+    <div class="pollnote">Before charging: the PSP never records the charge. After charging: the PSP charges, then the reply is lost. The mock PSP records payments by key and never charges twice. Settings take up to 2 s to apply (workers re-read them every 2 s). An open breaker fails fast and releases the hold.</div>
+    <canvas class="chart grow" id="cOrders" style="min-height:150px;margin-top:12px"></canvas>
+  </section>
+
+  <!-- Load test -->
+  <section class="card c5 m6">
+    <h2>🚀 Load test <span class="tag">in-cluster generator · open model</span></h2>
+    <div class="presets">
+      <button class="ghost" data-p="300,60,5">Warm-up 300</button>
+      <button class="ghost" data-p="3000,180,15" title="Spike: 3,000 rps after a 15 s ramp, for 3 min">Spike 3k</button>
+      <button class="ghost" data-p="800,1800,60" title="Soak: 800 rps for 30 min (leaks, lag, stuck holds)">Soak 30 min</button>
+      <button class="ghost" data-p="6000,300,300" title="Stress: ramps to 6,000 rps over 5 min, to find the knee">Stress 6k</button>
+    </div>
+    <label>Target rps <b class="mono" id="vRps">3000</b></label><input type="range" id="rps" min="50" max="10000" step="50" value="3000">
+    <div class="row">
+      <div><label>Duration (s) <b class="mono" id="vDur">180</b></label><input type="range" id="dur" min="10" max="1800" step="10" value="180"></div>
+      <div><label>Ramp (s) <b class="mono" id="vRamp">15</b></label><input type="range" id="ramp" min="0" max="300" step="5" value="15"></div>
+    </div>
+    <div class="row">
+      <div><label>Reads <b class="mono" id="vRead">70%</b></label><input type="range" id="read" min="0" max="98" value="70"></div>
+      <div><label>Checkout after hold <b class="mono" id="vPay">60%</b></label><input type="range" id="pay" min="0" max="100" value="60"></div>
+    </div>
+    <div class="row" style="margin-top:12px"><button class="lime" id="bStart">▶ Start load</button><button class="ghost" id="bStop">■ Stop</button></div>
+    <div class="counts" id="lgCounts"></div>
+  </section>
+
+  <section class="card c7 m6">
+    <h2>📊 Generator view <span class="tag" id="lgState">idle</span></h2>
+    <canvas class="chart grow" id="cLoad" style="min-height:290px"></canvas>
+  </section>
+
+  <!-- Scheduled drop -->
+  <section class="card c4 m6">
+    <h2>⏱ Scheduled drop <span class="tag">pre-warm, then load</span></h2>
+    <div class="row">
+      <div><label>Pre-warm pods <b class="mono" id="vPw">6</b></label><input type="range" id="pwPods" min="2" max="6" value="6"><small class="mono" id="pwHead">pre-warm 6 of max 8, headroom 2</small></div>
+      <div><label>Lead time <b class="mono" id="vLead">120 s</b></label><input type="range" id="lead" min="30" max="300" step="10" value="120"></div>
+    </div>
+    <div class="row">
+      <div><label>Drop rps <b class="mono" id="vDrps">3000</b></label><input type="range" id="drps" min="300" max="8000" step="100" value="3000"></div>
+      <div><label>Drop length <b class="mono" id="vDdur">120 s</b></label><input type="range" id="ddur" min="30" max="600" step="10" value="120"></div>
+    </div>
+    <div class="tl" id="tl"><div class="pw" id="tlPw">pre-warm</div><div class="ld" id="tlLd">drop</div><div class="bl" id="tlBl">baseline</div><div class="needle" id="needle" style="left:0"></div></div>
+    <div class="tlx"><span id="tlA">T-120</span><span>T-0</span><span id="tlB">end</span></div>
+    <div class="phase" id="phase">idle<small id="phaseSub">pods are added before the spike, not after it</small></div>
+    <div class="row" style="margin-top:10px"><button class="vio" id="bSched">⏱ Schedule drop</button><button class="ghost" id="bCancel">✕ Cancel</button></div>
+    <div class="row" style="margin-top:8px"><button class="ghost" id="bPrewarm">⚡ Pre-warm now</button><button class="ghost" id="bBase">↓ Baseline 2</button><button class="ghost" id="bSummary">📋 Drop summary</button></div>
+    <div id="summary" class="mono" style="margin-top:8px;font-size:12px"></div>
+  </section>
+
+  <!-- Pods -->
+  <section class="card c8 m6">
+    <h2>☸ purchase-service pods <span class="tag" id="hpaTag">HPA on CPU · min 2 · max 8</span></h2>
+    <div class="pods" id="pods"></div>
+    <div class="hpa"><div><b id="hCur">–</b>running</div><div><b id="hDes">–</b>HPA desired</div><div><b id="hShed">0</b>shed 503/s</div><div><b id="hLag">0</b>Kafka lag</div></div>
+    <canvas class="chart grow" id="cPods" style="min-height:150px;margin-top:10px"></canvas>
+  </section>
+
+  <!-- Stores, kill switches, reconciliation -->
+  <section class="card c4 m12">
+    <h2>🧯 Outages, kill switches, reconciliation <span class="tag">every check must return to 0</span></h2>
+    <label>Stop a store for <b class="mono" id="vOut">30 s</b></label>
+    <input type="range" id="outSec" min="5" max="120" value="30" step="5">
+    <div class="row"><button class="danger" data-store="redis">Pause Redis</button><button class="danger" data-store="kafka">Stop Kafka</button><button class="danger" data-store="postgres">Stop PostgreSQL</button></div>
+    <div class="pollnote" id="outNote">Redis: CLIENT PAUSE (data kept). Kafka and PostgreSQL: scaled to 0, then back to 1 (both on volumes).</div>
+    <label>Kill switches</label>
+    <div class="row" id="switches"><label><input type="checkbox" data-sw="sale.pause"> sale.pause</label><label><input type="checkbox" data-sw="checkout.pause"> checkout.pause</label><label><input type="checkbox" data-sw="drop.mode"> drop.mode</label></div>
+    <label>Reconciliation <span class="pollnote">(order-worker, every 15 s)</span></label>
+    <div class="counts" id="recon"></div>
+  </section>
+
+  <!-- Dead-letter queue (demo only) -->
+  <section class="card c8 m12">
+    <h2>☠ Dead-letter queue <span class="tag">checkout.dlq · payment.dlq · demo only</span></h2>
+    <div class="row"><button class="ghost" id="bPoisonC">Send a bad checkout command</button><button class="ghost" id="bPoisonP">Send a bad payment result</button><button class="ghost" id="bDlq">↻ Refresh</button></div>
+    <div class="pollnote">Each button publishes one invalid message to the source topic; a worker consumes it, finds a permanent error and parks it with headers. Re-drive republishes to the source topic (demo only; handlers are idempotent).</div>
+    <div class="grow scrollx"><table class="dlq"><thead><tr><th>time</th><th>topic</th><th>key</th><th>error</th><th>source</th><th>attempts</th><th></th></tr></thead><tbody id="dlqRows"><tr><td colspan="7">–</td></tr></tbody></table></div>
+  </section>
+
+  <section class="card c12 m12">
+    <h2>📝 Event log <span class="tag">journey trace steps in cyan</span></h2>
+    <div class="log" id="log" style="height:300px"></div>
+  </section>
+</main>
+
+<div class="modal" id="bank"><div class="box">
+  <div class="bar2">🔒 <b>demo-bank.local</b> · simulated, not a real bank<a id="bankTab" href="#" target="_blank">open in tab ↗</a><a href="#" id="bankClose" style="margin-left:10px">✕</a></div>
+  <iframe id="bankFrame" title="Demo bank"></iframe>
+</div></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const fmt = n => n == null || isNaN(n) ? '–' : Math.abs(n) >= 1e4 ? (n/1e3).toFixed(1)+'k' : (Math.round(n*10)/10).toLocaleString();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------- tiny animation helpers ----------
+const tweens = new Map();
+function countTo(el, to, dec = 0, suffix = '') {
+  if (to == null || isNaN(to)) { el.textContent = '–'; return; }
+  const from = parseFloat(el.dataset.v || 0); el.dataset.v = to;
+  const t0 = performance.now(), d = 700; tweens.set(el, t0);
+  const step = t => { if (tweens.get(el) !== t0) return;
+    const k = Math.min(1, (t - t0) / d), e = 1 - Math.pow(1 - k, 3), v = from + (to - from) * e;
+    el.textContent = (dec ? v.toFixed(dec) : Math.round(v).toLocaleString()) + suffix; if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+document.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
+  const r = b.getBoundingClientRect(), s = document.createElement('span'), d = Math.max(r.width, r.height);
+  s.className = 'ripple'; s.style.cssText = `width:${d}px;height:${d}px;left:${e.clientX-r.left-d/2}px;top:${e.clientY-r.top-d/2}px`;
+  b.appendChild(s); setTimeout(() => s.remove(), 600); });
+function toast(msg) { const t = document.createElement('div'); t.className = 'toast'; t.innerHTML = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 3500); }
+function log(msg, cls = '') { const d = document.createElement('div'); d.className = cls;
+  d.innerHTML = `<span class="t">${new Date().toLocaleTimeString()}</span> ${msg}`; const L = $('#log'); L.prepend(d); while (L.children.length > 120) L.lastChild.remove(); }
+
+// ---------- charts (canvas, no libraries) ----------
+function setupCanvas(c) { const r = c.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width*dpr)) { c.width = r.width*dpr; c.height = r.height*dpr; } const x = c.getContext('2d'); x.setTransform(dpr,0,0,dpr,0,0); return [x, r.width, r.height]; }
+function spark(c, data, color) { const [x, w, h] = setupCanvas(c); x.clearRect(0,0,w,h); if (data.length < 2) return;
+  const mx = Math.max(...data, 1e-9), mn = Math.min(...data, 0);
+  const g = x.createLinearGradient(0,0,0,h); g.addColorStop(0, color+'66'); g.addColorStop(1, color+'00');
+  x.beginPath(); data.forEach((v,i) => { const px = i/(data.length-1)*w, py = h-2-(v-mn)/(mx-mn||1)*(h-4); i ? x.lineTo(px,py) : x.moveTo(px,py); });
+  x.strokeStyle = color; x.lineWidth = 1.6; x.stroke(); x.lineTo(w,h); x.lineTo(0,h); x.fillStyle = g; x.fill(); }
+function chart(c, series, opts = {}) { const [x, w, h] = setupCanvas(c); x.clearRect(0,0,w,h);
+  const pad = {l:44, r: opts.right ? 44 : 10, t:10, b:22};
+  const n = Math.max(...series.map(s => s.data.length), 2);
+  const left = series.filter(s => !s.right), right = series.filter(s => s.right);
+  const maxL = Math.max(1e-9, ...left.flatMap(s => s.data)) * 1.15, maxR = Math.max(1e-9, ...right.flatMap(s => s.data)) * 1.15;
+  x.font = '10px ui-monospace,Menlo'; x.fillStyle = '#8a93a8'; x.strokeStyle = '#1f2638'; x.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const y = pad.t + (h-pad.t-pad.b)*i/4; x.beginPath(); x.moveTo(pad.l,y); x.lineTo(w-pad.r,y); x.stroke();
+    x.fillText(fmt(maxL*(1-i/4)), 4, y+3); if (right.length) x.fillText(fmt(maxR*(1-i/4)), w-pad.r+6, y+3); }
+  series.forEach(s => { const mx = s.right ? maxR : maxL; if (s.data.length < 2) return;
+    const pts = s.data.map((v,i) => [pad.l + (i + n - s.data.length)/(n-1)*(w-pad.l-pad.r), pad.t + (1 - v/mx)*(h-pad.t-pad.b)]);
+    if (s.fill) { const g = x.createLinearGradient(0,pad.t,0,h-pad.b); g.addColorStop(0, s.color+'55'); g.addColorStop(1, s.color+'00');
+      x.beginPath(); pts.forEach(([a,b],i) => i ? x.lineTo(a,b) : x.moveTo(a,b)); x.lineTo(pts.at(-1)[0], h-pad.b); x.lineTo(pts[0][0], h-pad.b); x.fillStyle = g; x.fill(); }
+    x.beginPath(); pts.forEach(([a,b],i) => i ? x.lineTo(a,b) : x.moveTo(a,b)); x.strokeStyle = s.color; x.lineWidth = 2; x.shadowColor = s.color; x.shadowBlur = 8; x.stroke(); x.shadowBlur = 0;
+    const [lx, ly] = pts.at(-1); x.beginPath(); x.arc(lx, ly, 3, 0, 7); x.fillStyle = s.color; x.fill(); });
+  let lx = pad.l; series.forEach(s => { x.fillStyle = s.color; x.fillRect(lx, h-12, 10, 3); x.fillStyle = '#8a93a8'; x.fillText(s.name, lx+14, h-8); lx += x.measureText(s.name).width + 30; });
+}
+
+// ---------- request-stream particles in the header ----------
+const streamC = $('#stream'), parts = []; let streamRate = 0;
+function stream() { const [x, w, h] = setupCanvas(streamC); x.clearRect(0,0,w,h);
+  const spawn = Math.min(14, streamRate / 250); for (let i = 0; i < spawn + (Math.random() < spawn % 1 ? 1 : 0); i++)
+    parts.push({x: -10, y: Math.random()*h, v: 2 + Math.random()*5, c: Math.random() < .85 ? '#3ee6ff' : (Math.random() < .5 ? '#a46bff' : '#ff5d7a')});
+  for (let i = parts.length - 1; i >= 0; i--) { const p = parts[i]; p.x += p.v;
+    x.fillStyle = p.c; x.globalAlpha = .8; x.fillRect(p.x, p.y, 8 + p.v*2, 1.4); if (p.x > w) parts.splice(i, 1); }
+  x.globalAlpha = 1; requestAnimationFrame(stream); }
+stream();
+
+// ---------- API helpers ----------
+async function api(method, path, body, headers = {}) {
+  const r = await fetch(path, {method, headers: {'Content-Type': 'application/json', ...headers}, body: body ? JSON.stringify(body) : undefined});
+  let j = {}; try { j = await r.json(); } catch {} return [r.status, j];
+}
+// ---------- journey trace: OpenTelemetry, read back from Tempo ----------
+// One trace per journey, sign-in to confirmation: every request carries a W3C traceparent
+// with the journey's trace id and the sampled flag, so every service keeps its spans.
+let traceId = null;
+const hex = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, '0')).join('');
+const newTrace = () => hex(16);
+const traceparent = () => traceId ? {traceparent: `00-${traceId}-${hex(8)}-01`} : {};
+// The access token lives in memory only; the refresh token too (no storage in this demo page).
+let session = null; // {access, refresh, exp, user}
+const authHdr = () => session ? {Authorization: 'Bearer ' + session.access} : {};
+async function tapi(method, path, body, headers = {}) {
+  const h = () => ({...headers, ...authHdr(), ...traceparent()});
+  let [c, j] = await api(method, path, body, h());
+  if (c === 401 && j.error === 'TOKEN_EXPIRED' && session && await refreshToken()) [c, j] = await api(method, path, body, h());
+  return [c, j];
+}
+function showSession() { $('#bRefresh').disabled = !session;
+  $('#authnote').textContent = session ? `signed in as ${session.user} · access token (ES256 JWT, verified locally by purchase-service) expires in ${Math.max(0, Math.round((session.exp - Date.now())/1000))}s` : 'not signed in'; }
+async function signup() {
+  const [c, j] = await api('POST', '/v1/users', {user_id: $('#uid').value, password: $('#pw').value, turnstile_token: $('#bot').value}, traceparent());
+  log(`sign up ${esc($('#uid').value)} → ${c} ${c === 201 ? 'account created (Argon2id hash stored, never the password)' : esc(j.error || '')}`, c === 201 ? 'ok' : 'warn'); out(j);
+  return c === 201 || c === 409;
+}
+async function signin() {
+  const [c, j] = await api('POST', '/v1/sessions', {user_id: $('#uid').value, password: $('#pw').value, turnstile_token: $('#bot').value}, traceparent()); out(c === 200 ? {...j, access_token: j.access_token.slice(0, 24) + '…', refresh_token: '(hidden)'} : j);
+  if (c !== 200) { log(`sign in → ${c} ${esc(j.error || '')}`, 'err'); session = null; showSession(); return false; }
+  session = {access: j.access_token, refresh: j.refresh_token, exp: Date.now() + j.expires_in*1000, user: j.user_id}; showSession();
+  log(`signed in as <b>${esc(j.user_id)}</b>: Turnstile checked first, then the password; access token ${j.expires_in}s, refresh token rotates on every use`, 'ok'); return true;
+}
+async function refreshToken() {
+  if (!session) return false;
+  const [c, j] = await api('POST', '/v1/sessions/refresh', {refresh_token: session.refresh}, traceparent());
+  if (c !== 200) { log(`refresh → ${c} ${esc(j.error || '')}: sign in again`, 'err'); session = null; showSession(); return false; }
+  session = {...session, access: j.access_token, refresh: j.refresh_token, exp: Date.now() + j.expires_in*1000}; showSession();
+  log('token refreshed: new access token, refresh token rotated (the old one now ends the session if reused)', 'ok'); return true;
+}
+async function demo401() {
+  const [c, j] = await api('POST', '/v1/events/sneaker-drop/holds', {qty: 1});
+  log(`reserve without a token → <b>${c}</b> ${esc(j.error || '')}: the purchase service checks the token locally; the user comes from the token, never from the body`, c === 401 ? 'warn' : 'err');
+  const [c2, j2] = await api('POST', '/v1/events/sneaker-drop/holds', {qty: 1}, {Authorization: 'Bearer not.a.token'});
+  log(`reserve with a forged token → <b>${c2}</b> ${esc(j2.error || '')}`, c2 === 401 ? 'warn' : 'err');
+}
+$('#bSignup').onclick = signup; $('#bSignin').onclick = signin; $('#bRefresh').onclick = refreshToken; $('#b401').onclick = demo401;
+setInterval(() => session && showSession(), 1000);
+const grafanaTraceUrl = id => `http://${location.hostname}:3000/explore?schemaVersion=1&panes=` + encodeURIComponent(JSON.stringify({a: {datasource: 'tempo',
+  queries: [{refId: 'A', datasource: {type: 'tempo', uid: 'tempo'}, queryType: 'traceql', query: id}], range: {from: 'now-1h', to: 'now'}}}));
+const following = new Map();
+const av = v => v ? (v.stringValue ?? v.intValue ?? v.boolValue ?? v.doubleValue ?? '') : '';
+function spansOf(t) { const out = [];
+  for (const b of (t.batches || t.resourceSpans || [])) {
+    const svc = av((b.resource?.attributes || []).find(a => a.key === 'service.name')?.value);
+    for (const ss of (b.scopeSpans || b.instrumentationLibrarySpans || [])) for (const sp of ss.spans || []) {
+      const at = Object.fromEntries((sp.attributes || []).map(a => [a.key, av(a.value)]));
+      out.push({svc: at['peer.service'] || svc, name: sp.name, start: Number(sp.startTimeUnixNano) / 1e6, end: Number(sp.endTimeUnixNano) / 1e6, at, id: sp.spanId, err: sp.status?.code === 'STATUS_CODE_ERROR' || sp.status?.code === 2}); } }
+  return out.sort((a, b) => a.start - b.start); }
+function followTrace(id) { if (following.has(id)) return; const f = {seen: new Set(), t0: null, until: Infinity}; following.set(id, f);
+  log(`🔎 trace <b>${id}</b> started (OpenTelemetry → Tempo) · <a href="${grafanaTraceUrl(id)}" target="_blank" rel="noopener">Open in Grafana</a>`, 'trace');
+  (async () => { while (Date.now() < f.until) { await sleep(2000);
+    let t; try { const r = await fetch('/tempo/api/traces/' + id); if (!r.ok) continue; t = await r.json(); } catch { continue; }
+    for (const sp of spansOf(t)) { if (f.seen.has(sp.id)) continue; f.seen.add(sp.id); f.t0 ??= sp.start;
+      const where = sp.at['db.system.name'] ? `<i>${esc(sp.at['db.system.name'])}</i> ${esc(sp.at['db.collection.name'] || '')}` :
+        sp.at['messaging.destination.name'] ? `<i>kafka</i> ${esc(sp.at['messaging.destination.name'])}` : sp.at['http.route'] ? `<i>http</i> ${esc(sp.at['http.route'])}` : '';
+      const ids = Object.entries(sp.at).filter(([k]) => k.startsWith('ticketing.') && k !== 'ticketing.result').map(([k, v]) => `${k.slice(10)}=${v}`).join(' ');
+      const res = sp.at['ticketing.result'] || sp.at['http.response.status_code'] || '';
+      log(`<i>+${((sp.start - f.t0)/1000).toFixed(3)}s</i> <b>${esc(sp.svc)}</b> · ${esc(sp.name)} ${where} ${ids ? '· ' + esc(ids) : ''}${res ? ' → ' + esc(String(res)) : ''} <i>${(sp.end - sp.start).toFixed(1)} ms</i>`, sp.err ? 'err' : 'trace'); } }
+    following.delete(id); })(); }
+const endTrace = (id, ms = 8000) => { const f = following.get(id); if (f) f.until = Date.now() + ms; };
+async function prom(q) { try { const r = await fetch('/prom/api/v1/query?query=' + encodeURIComponent(q)); const j = await r.json(); return j.data?.result || []; } catch { return []; } }
+const promNum = async q => { const r = await prom(q); return r.length ? parseFloat(r[0].value[1]) : null; };
+
+// ---------- buyer journey ----------
+let hold = null, holdExp = 0, queueToken = null;
+$('#uid').value = 'fan-' + Math.random().toString(36).slice(2, 7);
+$('#uid').oninput = () => { session = null; showSession(); };
+function steps(done, active, fail) { document.querySelectorAll('.step').forEach((s, i) => { s.className = 'step' + (i < done ? ' done' : '') + (i === active ? ' active' : '') + (i === fail ? ' fail' : ''); }); }
+function out(o) { $('#out').textContent = typeof o === 'string' ? o : JSON.stringify(o, null, 2); }
+const poll = (st, note) => { const d = document.createElement('i'); d.dataset.s = st; d.title = note; $('#polls').appendChild(d);
+  while ($('#polls').children.length > 60) $('#polls').firstChild.remove(); $('#pollnote').textContent = note; };
+let actionDeadline = 0;
+async function joinQueue() {
+  if (traceId) endTrace(traceId, 0); traceId = newTrace(); followTrace(traceId);
+  $('#polls').innerHTML = ''; steps(0, 0);
+  if (!session && !(await signup() && await signin())) return false;
+  const [c, j] = await tapi('POST', '/v1/events/sneaker-drop/queue-entries'); out(j);
+  if (c !== 201) { log('queue join failed ' + c, 'err'); return false; }
+  queueToken = j.token; log(`joined waiting room at position <b>${j.position}</b>${j.admitted ? ' — admitted' : ` — ETA ${j.eta_sec}s`}`, 'ok');
+  for (let n = 1; ; n++) { const [, s] = await tapi('GET', '/v1/events/sneaker-drop/queue-entries/current');
+    poll(s.admitted ? 'ADMITTED' : 'QUEUE', `queue poll #${n}: position ${s.position}, ${s.admitted ? 'admitted' : 'eta ' + s.eta_sec + 's'}`);
+    $('#ringTxt').textContent = s.admitted ? 'GO' : '#' + s.position; $('#ringSub').textContent = s.admitted ? 'admitted' : `eta ${s.eta_sec}s`;
+    $('#ringArc').style.strokeDashoffset = s.admitted ? 0 : 314 * Math.min(1, s.eta_sec / 30);
+    if (s.admitted) { steps(1); return true; } steps(0, 0); await sleep(1000); }
+}
+async function reserve() {
+  steps(1, 1); const key = crypto.randomUUID();
+  const [c, j] = await tapi('POST', '/v1/events/sneaker-drop/holds', {qty: +$('#qty').value}, {'Idempotency-Key': key}); out(j);
+  if (c === 201) { hold = j.hold_id; holdExp = Date.now() + j.expires_in_sec*1000; $('#bPay').disabled = false; steps(2);
+    log(`hold <b>${hold}</b> for ${$('#qty').value} unit(s), expires in ${j.expires_in_sec}s`, 'ok'); toast('🎟 Units held — atomic Lua script in Redis'); return true; }
+  steps(1, -1, 1); log(`reserve → ${c} ${j.error}`, 'warn'); return false;
+}
+function openBank(url) { $('#bankFrame').src = url; $('#bankTab').href = url; $('#bank').classList.add('open'); }
+function ringDone(ok) { $('#ringTxt').textContent = ok ? 'PAID' : '✕'; $('#ringSub').textContent = ok ? 'confirmed' : 'released'; $('#ringArc').style.strokeDashoffset = 0; }
+function closeBank() { $('#bank').classList.remove('open'); setTimeout(() => $('#bankFrame').src = 'about:blank', 300); }
+$('#bankClose').onclick = e => { e.preventDefault(); closeBank(); };
+addEventListener('message', e => { if (e.data?.type === 'bank-done') { log(`bank: customer <b>${e.data.approved ? 'approved' : 'declined'}</b> → PSP sends signed webhook → payment.events`, e.data.approved ? 'ok' : 'warn'); setTimeout(closeBank, 1200); } });
+async function checkout() {
+  if (!hold) return false; $('#bPay').disabled = true; steps(2, 2); const method = $('#method').value;
+  const [c, j] = await tapi('POST', '/v1/orders', {hold_id: hold, payment_method: method}, {'Idempotency-Key': hold}); out(j);
+  if (c !== 202) { steps(2, -1, 2); log(`checkout → ${c} ${j.error}`, 'err'); hold = null; return false; }
+  steps(3, 3); log(`order <b>${j.order_id}</b> accepted (${method}) → Kafka checkout.commands`, 'ok'); const oid = j.order_id; hold = null; holdExp = 0;
+  let bankOpened = false, t0 = Date.now();
+  for (let n = 1; n < 2000; n++) {
+    const [code, o] = await tapi('GET', '/v1/orders/' + oid); out(o);
+    const st = o.payment === 'ACTION_REQUIRED' && o.status === 'PENDING' ? 'ACTION_REQUIRED' : (o.status || (code === 404 ? 'ACCEPTED' : 'PENDING'));
+    const wait = st === 'ACTION_REQUIRED' ? 1500 : 500;
+    poll(st, `order poll #${n} at +${((Date.now() - t0)/1000).toFixed(1)}s → ${st}${o.reason ? ' (' + o.reason + ')' : ''} · next poll in ${wait} ms`);
+    if (st === 'ACTION_REQUIRED') { steps(4, 4); actionDeadline = Date.parse(o.action_deadline) || 0;
+      if (!bankOpened) { bankOpened = true; log(`order parked: <b>ACTION_REQUIRED</b> — worker moved on, nothing waits; opening bank page`, 'scale'); toast('🏦 Bank challenge — the worker is not waiting'); openBank(o.next_action); } }
+    else if (o.status === 'PENDING') steps(4, 3);
+    if (o.status === 'CONFIRMED') { steps(6); actionDeadline = 0; ringDone(true); closeBank(); log(`order ${oid} <b>CONFIRMED</b> after ${n} polls (PostgreSQL → Redis sold → read model)`, 'ok'); toast('✅ Paid & confirmed'); return true; }
+    if (o.status === 'FAILED') { steps(bankOpened ? 4 : 3, -1, bankOpened ? 4 : 3); actionDeadline = 0; ringDone(false); closeBank(); log(`order ${oid} FAILED (${o.reason || 'declined'}) — units released`, 'err'); return false; }
+    await sleep(wait);
+  }
+}
+$('#bJoin').onclick = joinQueue; $('#bHold').onclick = reserve; $('#bPay').onclick = checkout;
+$('#bAll').onclick = async () => { $('#bAll').disabled = true;
+  try { if (await joinQueue() && await reserve()) { await sleep(700); await checkout(); } } finally { $('#bAll').disabled = false; if (traceId) endTrace(traceId); } };
+setInterval(() => { if (!actionDeadline) return; const left = Math.max(0, (actionDeadline - Date.now())/1000);
+  $('#ringTxt').textContent = Math.floor(left/60) + ':' + String(Math.floor(left%60)).padStart(2, '0'); $('#ringSub').textContent = 'pay before';
+  $('#ringArc').style.strokeDashoffset = 314 * (1 - left / 180); }, 500);
+setInterval(() => { if (!hold || !holdExp) return; const left = Math.max(0, (holdExp - Date.now())/1000);
+  $('#ringTxt').textContent = left.toFixed(0) + 's'; $('#ringSub').textContent = 'hold expires';
+  $('#ringArc').style.strokeDashoffset = 314 * (1 - left / ((+$('#hTtl').textContent) || 60));
+  if (left <= 0) { log(`hold ${hold} expired — reaper returned the units`, 'warn'); hold = null; $('#bPay').disabled = true; steps(1, -1, 1); $('#ringSub').textContent = 'expired'; } }, 500);
+
+// ---------- inventory / correctness ----------
+let lastStatsOk = null;
+async function refreshStats() {
+  const [c, s] = await api('GET', '/v1/admin/stats').catch(() => [0, {}]);
+  $('#apiDot').className = 'dot ' + (c === 200 ? 'on' : 'off'); $('#apiState').textContent = c === 200 ? 'purchase-service healthy' : 'purchase-service unreachable';
+  if (c !== 200) return; const i = s.inventory, t = i.total || 1;
+  $('#bAvail').style.width = (i.available/t*100) + '%'; $('#bHeld').style.width = (i.held/t*100) + '%'; $('#bSold').style.width = (i.sold/t*100) + '%';
+  countTo($('#lAvail'), i.available); countTo($('#lHeld'), i.held); countTo($('#lSold'), i.sold); $('#lTotal').textContent = i.total.toLocaleString();
+  countTo($('#kAvail'), i.available); countTo($('#kSold'), i.sold); push('avail', i.available); push('sold', i.sold);
+  countTo($('#oConf'), s.orders.CONFIRMED || 0); countTo($('#oFail'), s.orders.FAILED || 0); countTo($('#oPend'), s.orders.PENDING || 0);
+  countTo($('#hWait'), s.holds_waiting); countTo($('#qJoined'), s.queue_joined); $('#hTtl').textContent = s.hold_ttl_sec;
+  const b = [[s.oversold_units === 0, `oversold: ${s.oversold_units}`], [s.invariant_ok, 'available + held + sold = total'], [s.pg_matches_redis || (s.orders.PENDING > 0 ? 'sync' : false), s.pg_matches_redis ? 'PostgreSQL confirmed = Redis sold' : s.orders.PENDING > 0 ? `PostgreSQL → Redis syncing (${s.orders.PENDING} orders in flight)` : 'PostgreSQL confirmed ≠ Redis sold']];
+  $('#badges').innerHTML = b.map(([ok, t]) => `<span class="badge ${ok === 'sync' ? '' : ok ? 'good' : 'bad'}">${ok === 'sync' ? '⟳' : ok ? '✔' : '✘'} ${t}</span>`).join('');
+  const allOk = s.oversold_units === 0 && s.invariant_ok; if (lastStatsOk !== null && allOk !== lastStatsOk) log(allOk ? 'invariants back to OK' : '⚠ invariant broken!', allOk ? 'ok' : 'err'); lastStatsOk = allOk;
+  ord.push([s.orders.CONFIRMED || 0, s.orders.FAILED || 0]); if (ord.length > 120) ord.shift();
+  if (i.available === 0 && !window._soldOutLogged) { window._soldOutLogged = true; log('🔥 SOLD OUT — every further reserve is a fast 409', 'warn'); toast('🔥 Sold out — zero oversell'); }
+  if (i.available > 0) window._soldOutLogged = false;
+}
+const ord = [];
+$('#bReset').onclick = async () => { const [c, j] = await api('POST', '/v1/admin/reset?stock=' + $('#stock').value); log(`sale reset with ${j.stock} units`, c === 200 ? 'ok' : 'err'); toast('♻ Sale reset'); };
+
+// ---------- chaos ----------
+$('#fail').oninput = e => $('#vFail').textContent = e.target.value + '%';
+$('#after').oninput = e => $('#vAfter').textContent = e.target.value + '%';
+$('#lat').oninput = e => $('#vLat').textContent = e.target.value + ' ms';
+$('#bChaos').onclick = async () => {
+  const body = {timeout_before_charge_rate: $('#fail').value/100, timeout_after_charge_rate: $('#after').value/100, latency_ms: +$('#lat').value};
+  const [code, j] = await api('POST', '/v1/admin/chaos', body);
+  if (code !== 200) { log('chaos refused: ' + (j.error || code), 'err'); return; }
+  log(`chaos: timeout_before_charge_rate ${body.timeout_before_charge_rate}, timeout_after_charge_rate ${body.timeout_after_charge_rate}, latency_ms ${body.latency_ms}; takes up to 2 s to apply`, 'warn'); toast('🌩 Chaos applied: takes up to 2 s'); };
+$('#bHeal').onclick = async () => { $('#fail').value = 2; $('#after').value = 0; $('#lat').value = 60; ['fail','after','lat'].forEach(id => $('#'+id).oninput({target: $('#'+id)}));
+  await api('POST', '/v1/admin/chaos', {timeout_before_charge_rate: .02, timeout_after_charge_rate: 0, latency_ms: 60}); log('chaos cleared', 'ok'); };
+
+// ---------- dead-letter queue (demo only) ----------
+const esc = x => String(x ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+async function refreshDlq() { const [c, j] = await api('GET', '/v1/admin/dlq').catch(() => [0]);
+  if (c !== 200) { $('#dlqRows').innerHTML = `<tr><td colspan="7">unavailable (${c})</td></tr>`; return; }
+  $('#dlqRows').innerHTML = j.messages.length ? j.messages.map(m => `<tr><td>${esc(m.time.slice(11, 19))}</td><td>${esc(m.topic)}</td><td>${esc(m.key)}</td><td class="e">${esc(m.error)}</td>
+    <td>${esc(m.source_topic)} p${esc(m.source_partition)} @${esc(m.source_offset)}</td><td>${esc(m.attempts)}</td>
+    <td><button class="ghost" data-t="${esc(m.topic)}" data-p="${m.partition}" data-o="${m.offset}" title="demo only">Re-drive</button></td></tr>`).join('') : '<tr><td colspan="7">no parked messages</td></tr>'; }
+async function poison(topic) { const id = newTrace(); followTrace(id);
+  const [c, j] = await api('POST', '/v1/admin/poison', {topic}, {traceparent: `00-${id}-${hex(8)}-01`});
+  log(c === 202 ? `☠ published a bad message to <b>${j.topic}</b> p${j.partition} @${j.offset} (key ${j.key}) — watch it get consumed and dead-lettered` : 'poison failed: ' + (j.error || c), c === 202 ? 'warn' : 'err');
+  endTrace(id, 9000); setTimeout(refreshDlq, 2500); setTimeout(refreshDlq, 8000); }
+$('#bPoisonC').onclick = () => poison('checkout.commands');
+$('#bPoisonP').onclick = () => poison('payment.events');
+$('#bDlq').onclick = refreshDlq;
+$('#dlqRows').onclick = async e => { const b = e.target.closest('button'); if (!b) return; const id = newTrace(); followTrace(id);
+  const [c, j] = await api('POST', '/v1/admin/dlq/redrive', {topic: b.dataset.t, partition: +b.dataset.p, offset: +b.dataset.o}, {traceparent: `00-${id}-${hex(8)}-01`});
+  log(c === 200 ? `↺ re-drove ${j.redriven} message(s) from ${b.dataset.t} p${b.dataset.p} @${b.dataset.o} to the source topic (demo only)` : 're-drive failed: ' + (j.error || c), c === 200 ? 'ok' : 'err');
+  endTrace(id, 9000); setTimeout(refreshDlq, 8000); };
+refreshDlq();
+
+// ---------- load test ----------
+const bind = (id, v, f = x => x) => $('#' + id).oninput = e => $('#' + v).textContent = f(e.target.value);
+bind('rps', 'vRps'); bind('dur', 'vDur'); bind('ramp', 'vRamp'); bind('read', 'vRead', x => x + '%'); bind('pay', 'vPay', x => x + '%');
+document.querySelectorAll('.presets button').forEach(b => b.onclick = () => { const [r, d, rp] = b.dataset.p.split(',');
+  $('#rps').value = r; $('#dur').value = d; $('#ramp').value = rp; ['rps', 'dur', 'ramp'].forEach(id => $('#' + id).oninput({target: $('#' + id)})); });
+$('#bStart').onclick = async () => { const p = {rps: +$('#rps').value, duration_sec: +$('#dur').value, ramp_sec: +$('#ramp').value, read_ratio: $('#read').value/100, join_ratio: .05, pay_ratio: $('#pay').value/100};
+  const [c] = await api('POST', '/loadgen/start', p); log(`🚀 load test: ${p.rps} rps for ${p.duration_sec}s (ramp ${p.ramp_sec}s)`, c === 200 ? 'ok' : 'err'); toast('🚀 Load started — watch the pods scale'); };
+$('#bStop').onclick = async () => { await api('POST', '/loadgen/stop'); log('load test stopped'); };
+const outcomeNames = {read_ok: 'reads ok', join_ok: 'queue joins', held: 'holds', sold_out: 'sold out 409', limit: 'limit 409', checkout_ok: 'checkouts', shed_503: 'shed 503', error: 'errors', client_saturated: 'gen. saturated'};
+let lgHist = [];
+async function refreshLoad() {
+  const [c, s] = await api('GET', '/loadgen/status').catch(() => [0]); if (c !== 200) return;
+  const n = s.now; $('#lgState').textContent = n.running ? `running · ${Math.round(n.t)}s` : 'idle';
+  $('#lgCounts').innerHTML = Object.entries(outcomeNames).map(([k, l]) => `<div class="count"><b>${fmt(n.counts?.[k] || 0)}</b><span>${l}</span></div>`).join('');
+  lgHist = (s.history || []).slice(-180);
+  chart($('#cLoad'), [{name: 'sent rps', color: '#3ee6ff', fill: 1, data: lgHist.map(h => h.actual_rps)},
+                      {name: 'p50 ms', color: '#7dff9b', right: 1, data: lgHist.map(h => h.p50_ms)},
+                      {name: 'p99 ms', color: '#ff5d7a', right: 1, data: lgHist.map(h => h.p99_ms)}], {right: 1});
+  if (n.running) streamRate = n.actual_rps;
+}
+
+// ---------- cluster (from Prometheus) ----------
+const hist = {}; const push = (k, v) => { (hist[k] ||= []).push(v ?? 0); if (hist[k].length > 120) hist[k].shift(); };
+let knownPods = new Set(), lastDesired = null;
+async function refreshCluster() {
+  const [rps, p99, phases, cpu, desired, shedR, lag] = await Promise.all([
+    promNum('sum(rate(http_requests_total{app="purchase-service"}[20s]))'),
+    promNum('histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{app="purchase-service"}[20s])))'),
+    prom('kube_pod_status_phase{namespace="ticketing",pod=~"purchase-service-.*",phase=~"Running|Pending"} == 1'),
+    prom('sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="ticketing",container="",pod=~"purchase-service-.*"}[1m]))'),
+    promNum('max(kube_horizontalpodautoscaler_status_desired_replicas{namespace="ticketing"})'),
+    promNum('sum(rate(load_shed_total[20s]))'), promNum('sum(max by (group) (kafka_consumer_lag))')]);
+  const cpuBy = Object.fromEntries(cpu.map(r => [r.metric.pod, parseFloat(r.value[1])]));
+  const pods = phases.map(r => ({name: r.metric.pod, phase: r.metric.phase})).sort((a, b) => a.name.localeCompare(b.name));
+  const running = pods.filter(p => p.phase === 'Running').length, totalCpu = Object.values(cpuBy).reduce((a, b) => a + b, 0);
+  countTo($('#kRps'), rps ?? 0); $('#kP99').textContent = p99 == null || isNaN(p99) ? '–' : Math.round(p99*1000) + ' ms';
+  $('#kP99').style.filter = p99 > .5 ? 'hue-rotate(-40deg) saturate(2)' : '';
+  countTo($('#kPods'), running); countTo($('#kCpu'), totalCpu, 2); countTo($('#hCur'), running); $('#hDes').textContent = desired ?? '–';
+  countTo($('#hShed'), shedR || 0, 1); countTo($('#hLag'), lag || 0);
+  if (!lgHist.at(-1)?.running) streamRate = rps || 0;
+  push('rps', rps); push('p99', (p99 || 0)*1000); push('pods', running); push('cpu', totalCpu); push('desired', desired || 0);
+  // pod bubbles: animate in/out
+  const box = $('#pods'), names = new Set(pods.map(p => p.name));
+  [...box.children].forEach(el => { if (!names.has(el.dataset.pod) && !el.classList.contains('leaving')) { el.classList.add('leaving'); setTimeout(() => el.remove(), 600);
+    log(`pod <b>${el.dataset.pod.slice(-5)}</b> removed (scale-down)`, 'scale'); } });
+  pods.forEach(p => { let el = box.querySelector(`[data-pod="${p.name}"]`);
+    if (!el) { el = document.createElement('div'); el.className = 'pod'; el.dataset.pod = p.name;
+      el.innerHTML = '<div class="fill"></div><div class="ico"></div><div class="cpu">–</div><div class="nm"></div>'; box.appendChild(el);
+      if (knownPods.size) log(`pod <b>${p.name.slice(-5)}</b> scheduled (scale-out)`, 'scale'); }
+    const c = cpuBy[p.name] || 0, pct = Math.min(100, c / 0.5 * 100);  // limit 500m
+    el.classList.toggle('pending', p.phase !== 'Running'); el.querySelector('.fill').style.height = pct + '%'; el.querySelector('.fill').classList.toggle('hot', pct > 80);
+    el.querySelector('.cpu').textContent = p.phase === 'Running' ? Math.round(c*1000) + 'm' : '…'; el.querySelector('.nm').textContent = p.name.slice(-5); });
+  knownPods = names;
+  if (lastDesired !== null && desired !== lastDesired && desired != null) log(`HPA desired replicas ${lastDesired} → <b>${desired}</b>`, 'scale'); lastDesired = desired;
+  chart($('#cPods'), [{name: 'pods running', color: '#7dff9b', fill: 1, data: hist.pods}, {name: 'HPA desired', color: '#a46bff', data: hist.desired},
+                      {name: 'CPU cores', color: '#ffc24b', right: 1, data: hist.cpu}], {right: 1});
+  spark($('#sRps'), hist.rps, '#3ee6ff'); spark($('#sP99'), hist.p99, '#a46bff'); spark($('#sPods'), hist.pods, '#7dff9b'); spark($('#sCpu'), hist.cpu, '#ffc24b');
+  spark($('#sAvail'), hist.avail || [], '#3ee6ff'); spark($('#sSold'), hist.sold || [], '#a46bff');
+  const d = ord.map((v, i) => i ? [v[0] - ord[i-1][0], v[1] - ord[i-1][1]] : [0, 0]).slice(1).map(v => v.map(x => Math.max(0, x)));
+  chart($('#cOrders'), [{name: 'confirmed / 2s', color: '#7dff9b', fill: 1, data: d.map(v => v[0])}, {name: 'failed / 2s', color: '#ff5d7a', fill: 1, data: d.map(v => v[1])}]);
+}
+
+// ---------- scheduled drop ----------
+let hpaMax = 8; const headroom = () => $('#pwHead').textContent = `pre-warm ${$('#pwPods').value} of max ${hpaMax}, headroom ${hpaMax - $('#pwPods').value}`;
+$('#pwPods').addEventListener('input', e => { $('#vPw').textContent = e.target.value; headroom(); }); bind('lead', 'vLead', x => x + ' s'); bind('drps', 'vDrps'); bind('ddur', 'vDdur', x => x + ' s');
+const phaseText = {idle: ['idle', 'pods are added before the spike, not after it'], waiting: ['raising floor…', 'patching the HPA minReplicas'],
+  prewarmed: ['pre-warmed', 'pods starting now, before any load'], load: ['DROP LIVE', 'load running against warm pods'],
+  done: ['done', 'floor back to 2; HPA scales down after 60 s'], cancelled: ['cancelled', 'load stopped, floor back to 2'], error: ['error', '']};
+let lastPhase = null;  // null: first refresh only records the phase, logs nothing
+$('#bSched').onclick = async () => {
+  const plan = {lead_sec: +$('#lead').value, pods: +$('#pwPods').value,
+    load: {rps: +$('#drps').value, duration_sec: +$('#ddur').value, ramp_sec: 10, read_ratio: .7, join_ratio: .05, pay_ratio: .6}};
+  const [c, j] = await api('POST', '/ops/schedule', plan);
+  if (c !== 202) return log('schedule failed: ' + (j.error || c), 'err');
+  log(`⏱ drop scheduled: pre-warm to <b>${plan.pods}</b> pods now, ${plan.load.rps} rps at T-0 (in ${plan.lead_sec}s)`, 'scale'); toast(`⏱ Pre-warming to ${plan.pods} pods — drop in ${plan.lead_sec}s`);
+};
+$('#bCancel').onclick = async () => { const [c, j] = await api('DELETE', '/ops/schedule'); log(c === 200 ? 'schedule cancelled, floor back to 2' : 'cancel failed: ' + j.error, c === 200 ? 'warn' : 'err'); };
+$('#bPrewarm').onclick = async () => { const [c, j] = await api('POST', '/ops/prewarm', {pods: +$('#pwPods').value});
+  log(c === 200 ? `⚡ pre-warm: HPA floor → <b>${j.min_replicas}</b> pods` : 'pre-warm failed: ' + j.error, c === 200 ? 'scale' : 'err'); };
+$('#bBase').onclick = async () => { const [c, j] = await api('POST', '/ops/prewarm', {pods: 2}); log(c === 200 ? 'baseline: HPA floor → 2' : 'failed: ' + j.error, c === 200 ? 'scale' : 'err'); };
+$('#bSummary').onclick = async () => {
+  const [c, j] = await api('GET', '/ops/drop-summary');
+  if (c !== 200) return $('#summary').textContent = c === 404 ? 'no load-test run yet' : 'summary failed: ' + (j.error || c);
+  const mark = {pass: '✅', fail: '❌', info: '·'}, tr = r => `<tr><td>${mark[r.verdict]}</td><td>${esc(r.item)}</td><td>${esc(r.target)}</td><td>${esc(r.actual)}</td></tr>`;
+  $('#summary').innerHTML = `<b>${j.verdict === 'pass' ? '✅ PASS' : '❌ FAIL'}</b> · ${new Date(j.from).toLocaleTimeString()}–${new Date(j.to).toLocaleTimeString()}
+    <table><tr><th></th><th>Item</th><th>Target</th><th>Actual</th></tr>${j.rows.map(tr).join('')}</table>
+    <b>Capacity hint (estimate)</b><table>${j.capacity.map(tr).join('')}</table>`;
+};
+async function refreshSchedule() {
+  const [[c, s], [hc, h]] = await Promise.all([api('GET', '/ops/schedule').catch(() => [0]), api('GET', '/ops/hpa').catch(() => [0])]);
+  if (hc === 200) { $('#hpaTag').textContent = `HPA on in-flight + CPU · min ${h.min} · max ${h.max}`; if (h.max) { hpaMax = h.max; headroom(); } }
+  if (c !== 200) return; const st = s.state, now = Date.parse(s.now);
+  const [title, sub] = phaseText[st.phase] || [st.phase, '']; let t = title, sb = sub || st.error || '';
+  if (['waiting', 'prewarmed', 'load', 'done'].includes(st.phase)) {
+    const a = Date.parse(st.prewarm_at), t0 = Date.parse(st.t0), e = Date.parse(st.end_at), tail = 60e3, span = e + tail - a;
+    $('#tlPw').style.width = ((t0 - a)/span*100) + '%'; $('#tlLd').style.width = ((e - t0)/span*100) + '%'; $('#tlBl').style.width = (tail/span*100) + '%';
+    $('#needle').style.left = Math.min(100, Math.max(0, (now - a)/span*100)) + '%';
+    $('#tlA').textContent = `T-${Math.round((t0 - a)/1000)}`; $('#tlB').textContent = `T+${Math.round((e - t0)/1000)}`;
+    const d = Math.round((t0 - now)/1000);
+    if (st.phase === 'prewarmed' || st.phase === 'waiting') t = `T-${Math.floor(d/60)}:${String(d%60).padStart(2, '0')}`;
+    if (st.phase === 'load') t = `T+${Math.round((now - t0)/1000)}s`;
+    sb = `${title} · floor ${st.plan.pods} pods · ${st.plan.load.rps} rps`;
+  }
+  $('#phase').innerHTML = `${t}<small>${sb}</small>`;
+  if (lastPhase === null) lastPhase = st.phase;
+  if (st.phase !== lastPhase) { if (st.phase === 'load') { log('🚀 T-0: drop live — pods were already warm', 'ok'); toast('🚀 T-0 — load hits pods that are already running'); }
+    if (st.phase === 'done') log('drop over: HPA floor back to 2', 'scale'); if (st.phase === 'error') log('schedule error: ' + st.error, 'err'); lastPhase = st.phase; }
+}
+setInterval(refreshSchedule, 1000);
+
+log('emulator ready — open Grafana and Argo CD side by side, then start a spike', 'ok');
+refreshStats(); refreshLoad(); refreshCluster();
+setInterval(refreshLoad, 1000); setInterval(refreshStats, 2000); setInterval(refreshCluster, 2000);
+
+// ---------- outages, kill switches, reconciliation ----------
+$('#outSec').oninput = e => $('#vOut').textContent = e.target.value + ' s';
+document.querySelectorAll('[data-store]').forEach(b => b.onclick = async () => {
+  const store = b.dataset.store, seconds = +$('#outSec').value;
+  const [c, j] = store === 'redis' ? await api('POST', '/v1/admin/chaos/redis', {seconds}) : await api('POST', '/ops/stop/' + store, {seconds});
+  log(c < 300 ? `🧯 ${store} stopped for ${seconds} s — watch the reconciliation lines return to 0 after it is back` : `${store}: ${j.error || c}`, c < 300 ? 'warn' : 'err'); });
+document.querySelectorAll('[data-sw]').forEach(cb => cb.onchange = async () => {
+  const [c, j] = await api('POST', '/v1/admin/switches', {name: cb.dataset.sw, on: cb.checked});
+  log(c === 200 ? `🔀 ${cb.dataset.sw} ${cb.checked ? 'ON' : 'off'}` : 'switch failed: ' + (j.error || c), c === 200 ? 'warn' : 'err'); });
+const reconLabels = {oversold_units: 'oversold units', payments_without_order: 'paid, no order', orders_charged_twice: 'charged twice', holds_past_expiry: 'holds past expiry', orders_stuck_past_deadline: 'orders stuck'};
+async function refreshOps() {
+  const [c, sw] = await api('GET', '/v1/admin/switches');
+  if (c === 200) document.querySelectorAll('[data-sw]').forEach(cb => cb.checked = !!sw[cb.dataset.sw]);
+  try { const r = await (await fetch('/prom/api/v1/query?query=' + encodeURIComponent('max by (check) (reconciliation_findings)'))).json();
+    const got = Object.fromEntries((r.data?.result || []).map(x => [x.metric.check, +x.value[1]]));
+    $('#recon').innerHTML = Object.entries(reconLabels).map(([k, l]) => `<div class="count"><b style="color:${(got[k] || 0) > 0 ? 'var(--bad,#ff5d7a)' : 'inherit'}">${got[k] ?? '–'}</b><span>${l}</span></div>`).join(''); } catch {}
+  try { const o = await (await fetch('/ops/stop')).json(); const s = Object.entries(o).map(([n, t]) => `${n} back in ${Math.max(t, 0)} s`).join(' · ');
+    $('#outNote').textContent = s || 'Redis: CLIENT PAUSE (data kept). Kafka and PostgreSQL: scaled to 0, then back to 1 (both on volumes).'; } catch {}
+}
+setInterval(refreshOps, 3000); refreshOps();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# prometheus-adapter: serves the reserve pool's in-flight requests per pod as a custom
+# metric, so the purchase-service HPA scales on load rather than on CPU alone (docs/03 §3.1).
+prometheus: {url: http://kps-prometheus.monitoring.svc, port: 9090}
+metricsRelistInterval: 15s
+resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 192Mi}}
+rules:
+  default: false
+  custom:
+    - seriesQuery: 'http_pool_inflight_requests{namespace!="",pod!="",pool="reserve"}'
+      resources: {overrides: {namespace: {resource: namespace}, pod: {resource: pod}}}
+      name: {matches: "^http_pool_inflight_requests$", as: "reserve_inflight_requests"}
+      metricsQuery: 'max_over_time(sum(<<.Series>>{<<.LabelMatchers>>}) by (<<.GroupBy>>)[30s:5s])'

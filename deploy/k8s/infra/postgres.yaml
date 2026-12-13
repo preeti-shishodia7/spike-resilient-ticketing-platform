@@ -1,0 +1,74 @@
+# Order record. Password comes from the `local-credentials` Secret, which `make up`
+# generates locally (never in git).
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: ticketing}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - {name: POSTGRES_USER, value: ticketing}
+            - {name: POSTGRES_DB, value: ticketing}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: local-credentials, key: postgres-password}}
+          args: ["-c", "max_connections=200", "-c", "synchronous_commit=on"]
+          ports: [{containerPort: 5432}]
+          readinessProbe: {exec: {command: ["pg_isready", "-U", "ticketing"]}, periodSeconds: 3}
+          resources: {requests: {cpu: 200m, memory: 256Mi}, limits: {memory: 768Mi}}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: postgres-data}}]
+---
+# A volume (k3s local-path), so the chaos button can stop PostgreSQL without losing orders.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: postgres-data, namespace: ticketing}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 2Gi}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: ticketing}
+spec: {selector: {app: postgres}, ports: [{port: 5432}]}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: pgadmin-servers, namespace: ticketing}
+data:
+  servers.json: |
+    {"Servers": {"1": {"Name": "ticketing (orders)", "Group": "Servers", "Host": "postgres", "Port": 5432,
+      "MaintenanceDB": "ticketing", "Username": "ticketing", "SSLMode": "prefer"}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pgadmin, namespace: ticketing}
+spec:
+  selector: {matchLabels: {app: pgadmin}}
+  template:
+    metadata: {labels: {app: pgadmin}}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: pgadmin
+          image: dpage/pgadmin4:latest
+          env:
+            - {name: PGADMIN_DEFAULT_EMAIL, value: admin@example.com}
+            - name: PGADMIN_DEFAULT_PASSWORD
+              valueFrom: {secretKeyRef: {name: local-credentials, key: pgadmin-password}}
+            - {name: PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED, value: "False"}
+          ports: [{containerPort: 80}]
+          readinessProbe: {httpGet: {path: /misc/ping, port: 80}, periodSeconds: 5, failureThreshold: 30}
+          resources: {requests: {cpu: 50m, memory: 200Mi}, limits: {memory: 512Mi}}
+          volumeMounts: [{name: servers, mountPath: /pgadmin4/servers.json, subPath: servers.json}]
+      volumes: [{name: servers, configMap: {name: pgadmin-servers}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pgadmin, namespace: ticketing}
+spec: {selector: {app: pgadmin}, ports: [{port: 80}]}

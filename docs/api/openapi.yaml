@@ -1,0 +1,1848 @@
+openapi: 3.1.0
+
+info:
+  title: Flash sale and ticketing platform - public API
+  version: 0.1.0
+  summary: Client-facing routes of the purchase path, the waiting room and sign-in.
+  description: |
+    This file describes the design in `docs/` as written. It does not extend it.
+
+    **Sources.** Routes and what each requires: doc 2, section 2.2 ("What each route
+    requires"). Rate limits and their responses: doc 2, section 2.3. Order and
+    payment-attempt states: doc 2, section 2.5. Payment rules: doc 7. Tokens, the
+    device key and the purchase grace: doc 8.
+
+    **Scope.**
+    - Every route in the table of doc 2, section 2.2 is here, including the provider
+      webhook under its own tag.
+    - The operations API is left out: the docs define its roles and switches (doc 8,
+      section 8.5) but no routes.
+    - Catalog and availability (browse) routes are left out: the docs give them a rate
+      limit but no paths.
+
+    **Assumptions.** Where the docs do not define a field, a response code, a header
+    name or a wire format, the minimum needed is chosen and marked `x-assumption: true`,
+    with the reason in the description. Everything not so marked is taken from the docs.
+    Two conventions are assumed throughout and marked here once: timestamps are RFC 3339
+    strings, and `poll_after` and `Retry-After` are whole seconds.
+
+    **Never in a request.** No amount is ever accepted from the client. The price is
+    computed by the server at reserve time and stored in the hold.
+  x-assumption-conventions:
+    x-assumption: true
+    description: Timestamps as RFC 3339 strings; poll_after as whole seconds; money as an integer in minor units with an ISO 4217 currency.
+
+servers:
+  - url: https://api.example.com
+    description: Placeholder. No real host is named in this repository.
+
+tags:
+  - name: auth
+    description: Sign-in and token refresh. Own route group and bulkhead; not on the purchase path (doc 8).
+  - name: queue
+    description: Virtual waiting room, served at the edge (doc 2, section 2.3).
+  - name: holds
+    description: Reserve units and cancel a basket. Purchase service, reserve pool. Redis only.
+  - name: orders
+    description: Checkout, customer cancel and order status. Purchase service, write and status pools.
+  - name: payments
+    description: Payment retries, paying again in payment recovery, and "I am back from the bank" (doc 7, section 7.1).
+  - name: provider callbacks
+    description: Called by payment providers, not by clients. Never shed.
+
+security: []
+
+paths:
+  /v1/users:
+    post:
+      tags: [auth]
+      operationId: signUp
+      summary: Create an account
+      description: |
+        Creates an account from a user ID and password. The auth service verifies the
+        Turnstile token with Turnstile's `siteverify` endpoint before anything else; a
+        token is single use and short-lived. The password is stored only as an Argon2id
+        hash. Requires no login.
+
+        Limits (starting values, doc 2, section 2.3): IP 10/h scaled by address class,
+        device key 3/h; shares the global 2,000/s sign-in cap.
+      security:
+        - deviceProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignUpRequest'
+            example:
+              user_id: fan_EXAMPLE
+              password: EXAMPLE_PASSWORD
+              turnstile_token: EXAMPLE_TURNSTILE_TOKEN
+      responses:
+        '201':
+          description: Account created. The client then signs in with `POST /v1/sessions`.
+          x-assumption: true
+          x-assumption-reason: The docs do not give the success code or body for this route.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: The Turnstile token or the device proof is not valid (missing, used before or expired).
+          x-assumption: true
+          x-assumption-reason: The docs say the token is verified but give no response code for failing it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: UNAUTHENTICATED
+                message: The check did not pass. Try again.
+        '409':
+          description: The user ID is taken.
+          x-assumption: true
+          x-assumption-reason: The docs do not say how a taken user ID is answered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: USER_ID_TAKEN
+                message: Choose another user ID.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: '"Sign-in is busy": the global cap is reached, or Turnstile verification failed or timed out (fail closed).'
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: SIGN_IN_BUSY
+                message: Sign-in is busy. Try again in a few seconds.
+                retry_after: 9
+
+  /v1/sessions:
+    post:
+      tags: [auth]
+      operationId: createSession
+      summary: Sign in with user ID, password and Turnstile
+      description: |
+        The auth service verifies the Turnstile token with `siteverify` before checking
+        the password, registers the device's public key and issues a 15-minute access
+        token and a rotating refresh token. Requires no login.
+
+        Limits (starting values, doc 2, section 2.3): IP 60/min scaled by address class,
+        device key 5/min, global 2,000 sign-ins/s; failed attempts capped per account and IP.
+      security:
+        - deviceProof: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionRequest'
+            example:
+              user_id: fan_EXAMPLE
+              password: EXAMPLE_PASSWORD
+              turnstile_token: EXAMPLE_TURNSTILE_TOKEN
+              device_public_key:
+                kty: EC
+                crv: P-256
+                x: EXAMPLE_X_COORDINATE
+                y: EXAMPLE_Y_COORDINATE
+      responses:
+        '200':
+          description: Tokens issued. On the web the refresh token is set as a cookie and is absent from the body.
+          x-assumption: true
+          x-assumption-reason: The docs do not give the success code or body field names for this route.
+          headers:
+            Set-Cookie:
+              description: Web only. The refresh token, `HttpOnly`, `Secure`, `SameSite=Lax`, scoped to the auth host.
+              schema:
+                type: string
+              example: refresh_token=EXAMPLE_REFRESH_TOKEN; HttpOnly; Secure; SameSite=Lax; Path=/v1/auth
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+              example:
+                access_token: EXAMPLE_ACCESS_TOKEN
+                token_type: Bearer
+                expires_in: 900
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: |
+            Sign-in refused. The same answer for an unknown user ID and a wrong password,
+            so the route cannot be used to find accounts. A Turnstile token that is
+            missing, used before or expired is refused the same way.
+          x-assumption: true
+          x-assumption-reason: The docs require one error for both cases but give no response code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: SIGN_IN_FAILED
+                message: User ID or password is not correct.
+        '429':
+          description: |
+            Too fast, or too many failed attempts: 5 per account per 15 min, then a
+            15-minute lock (`Retry-After: 900`); failed attempts per IP are capped too.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Too many attempts. Try again later.
+                retry_after: 900
+        '503':
+          description: |
+            "Sign-in is busy." The global cap is reached, or Turnstile verification failed
+            or timed out (fail closed). `Retry-After` is 5-15 s. Customers already signed
+            in are unaffected: refresh needs no Turnstile check.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: SIGN_IN_BUSY
+                message: Sign-in is busy. Try again in a few seconds.
+                retry_after: 9
+
+  /v1/sessions/refresh:
+    post:
+      tags: [auth]
+      operationId: refreshToken
+      summary: Refresh the access token
+      description: |
+        Silent refresh, about every 10 minutes. The refresh token is rotated on every
+        use; a replayed old token ends the session. Needs no Turnstile check.
+        Never shed. Limits: session 1 per 60 s with burst 3, device key 10/min.
+
+        Web clients send the refresh cookie. Mobile clients, which keep the token in
+        secure storage, send it in the body.
+      security:
+        - refreshCookie: []
+          deviceProof: []
+        - deviceProof: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            example:
+              refresh_token: EXAMPLE_REFRESH_TOKEN
+      responses:
+        '200':
+          description: A new access token and a rotated refresh token.
+          x-assumption: true
+          x-assumption-reason: The docs do not give the success code or body field names for this route.
+          headers:
+            Set-Cookie:
+              description: Web only. The rotated refresh token.
+              schema:
+                type: string
+              example: refresh_token=EXAMPLE_ROTATED_REFRESH_TOKEN; HttpOnly; Secure; SameSite=Lax; Path=/v1/auth
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+              example:
+                access_token: EXAMPLE_ACCESS_TOKEN_2
+                token_type: Bearer
+                expires_in: 900
+                refresh_token: EXAMPLE_ROTATED_REFRESH_TOKEN
+        '401':
+          description: |
+            Refresh refused: the session is revoked, the refresh token was already used
+            (which ends the session), or the device proof is not valid.
+          x-assumption: true
+          x-assumption-reason: The docs say the refresh is refused but give no response code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: SESSION_ENDED
+                message: This session has ended. Sign in again.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/events/{event_id}/queue-entries:
+    post:
+      tags: [queue]
+      operationId: joinQueue
+      summary: Join the queue
+      description: |
+        Returns the queue token. One position per account: a repeat, or a join from a
+        second device, returns the same position bound to the calling device's key.
+
+        Before T-0 everyone waits in the pre-queue and positions are assigned by random
+        draw at T-0, so joining anywhere in the pre-queue window costs nothing; after T-0
+        new joins are appended in arrival order. Sign-in is required: a client that is
+        not signed in is refused with `401` and gets no position.
+        Limits: account 3/min, device key 3/min.
+      security:
+        - accessToken: []
+          deviceProof: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      responses:
+        '200':
+          description: The queue token.
+          x-assumption: true
+          x-assumption-reason: The docs do not give the success code or body field names for this route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueJoinResponse'
+              example:
+                queue_token: EXAMPLE_QUEUE_TOKEN
+                position: 184223
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          description: This account or device is too fast. `Retry-After` is 20.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Too many join requests.
+                retry_after: 20
+
+  /v1/events/{event_id}/queue-entries/current:
+    get:
+      tags: [queue]
+      operationId: getQueueStatus
+      summary: Poll the queue, and collect the admission token once called
+      description: |
+        Without a queue token: returns the same CDN-cached object for every caller
+        (TTL 2 s) and requires nothing. The client compares `now_serving` with the
+        position in its queue token and waits `poll_after` seconds before asking again.
+        `poll_after` is server-controlled, jittered and never below 5 s.
+
+        Once `position <= now_serving`, the client calls again with its queue token,
+        access token and device proof. The edge verifies all three (same account and
+        device key), compares the position with `now_serving` and returns the same
+        object plus `admission_token`. This answer is not cached. A repeat call returns
+        a token with the same ID, so it is the same admission (five baskets, one
+        checkout); a copied queue token fails the device proof.
+
+        Limit at the edge: 1 per 2 s, burst 10, per device key or IP; the call with a
+        queue token counts in the same bucket.
+      security:
+        - {}
+        - queueToken: []
+          accessToken: []
+          deviceProof: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+      responses:
+        '200':
+          description: Queue status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueStatus'
+              examples:
+                waiting:
+                  summary: Polling without a queue token (cached)
+                  value:
+                    now_serving: 152000
+                    eta_hint: 420
+                    poll_after: 12
+                    sale_state: OPEN
+                admitted:
+                  summary: Called with the queue token after the position was called
+                  value:
+                    now_serving: 184300
+                    eta_hint: 0
+                    poll_after: 5
+                    sale_state: OPEN
+                    admission_token: EXAMPLE_ADMISSION_TOKEN
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          description: Refused by the edge. `Retry-After` equals the current `poll_after`.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Polling too fast.
+                retry_after: 12
+
+  /v1/events/{event_id}/holds:
+    post:
+      tags: [holds]
+      operationId: reserveUnits
+      summary: Reserve units (create a hold)
+      description: |
+        Takes the units and creates a hold with a 5-minute life, in one atomic step.
+        This is the route the reservation SLO is measured on (p99 < 500 ms).
+
+        Requires login and an **admission token**, or a re-entry token in its place.
+        The access token must be unexpired: the purchase grace does not apply here.
+        The gateway checks that the admission token's account and device key equal the
+        access token's, and that the same key signed this request.
+
+        One hold per account per event: if the account already has a live hold, that
+        hold is returned. One admission buys one checkout and at most 5 baskets.
+        Limits: account 5 per 10 s, counted inside the reserve script.
+      security:
+        - accessToken: []
+          deviceProof: []
+          admissionToken: []
+        - accessToken: []
+          deviceProof: []
+          reentryToken: []
+      parameters:
+        - $ref: '#/components/parameters/EventId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReserveRequest'
+            examples:
+              generalAdmission:
+                summary: General admission
+                value:
+                  event_id: '8841'
+                  quantity: 2
+              seated:
+                summary: Seated event
+                value:
+                  event_id: '8841'
+                  seat_ids: [seat_EXAMPLE_A12, seat_EXAMPLE_A13]
+      responses:
+        '200':
+          description: The account already has a live hold for this event; that hold is returned and nothing new is taken.
+          x-assumption: true
+          x-assumption-reason: The docs say the existing hold is returned but give no code; 200 separates it from a newly created hold.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Hold'
+              example:
+                hold_id: hold_EXAMPLE_1
+                state: HELD
+                unit_ids: [unit_EXAMPLE_1, unit_EXAMPLE_2]
+                amount: 500000
+                currency: INR
+                expires_at: '2030-01-01T10:05:00Z'
+        '201':
+          description: Hold created. Also returned for a replay of the same `Idempotency-Key`. The amount is for display only.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Hold'
+              example:
+                hold_id: hold_EXAMPLE_1
+                state: HELD
+                unit_ids: [unit_EXAMPLE_1, unit_EXAMPLE_2]
+                amount: 500000
+                currency: INR
+                expires_at: '2030-01-01T10:05:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: |
+            A business limit is reached, or no unit is free. Do not retry.
+            `LIMIT_REACHED`: over the purchase limit per account; nothing is taken.
+            `ADMISSION_USED`: the admission was already spent on a checkout, or this is
+            the sixth basket on it. `ALL_HELD`: every unit is in a basket or in payment;
+            some may be released. `SOLD_OUT`: the event is sold out.
+            Assumption: the docs say the customer sees "all held" or "sold out" at reserve
+            but give neither a response code nor error codes for it; `409` with these two codes is chosen.
+          x-assumption: true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                limitReached:
+                  summary: Purchase limit
+                  value:
+                    code: LIMIT_REACHED
+                    message: You have reached the ticket limit for this event.
+                admissionUsed:
+                  summary: Admission already spent
+                  value:
+                    code: ADMISSION_USED
+                    message: This admission has already been used for a checkout.
+                allHeld:
+                  summary: Nothing free at the moment
+                  value:
+                    code: ALL_HELD
+                    message: All tickets are currently in baskets.
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+        '429':
+          description: |
+            Either this account is too fast (`Retry-After` 2-4 s) or the route is shedding
+            load (`Retry-After` 1-3 s). The client keeps its admission.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Too many reserve requests. Try again shortly.
+                retry_after: 3
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/holds/{hold_id}:
+    delete:
+      tags: [holds]
+      operationId: cancelHold
+      summary: Cancel a basket
+      description: |
+        Cancels a hold that is still `HELD`; the units return to the pool at once. This
+        does not spend the admission token. An order already in payment is cancelled
+        with `POST /v1/orders/{order_id}/cancellations`. Limit: account 5/min. Purchase grace applies.
+      security:
+        - accessToken: []
+          deviceProof: []
+      parameters:
+        - $ref: '#/components/parameters/HoldId'
+      responses:
+        '204':
+          description: The hold is released. Also returned if it had already expired or been released.
+          x-assumption: true
+          x-assumption-reason: The docs give no success code, and do not say what a repeat returns; 204 for both makes the call idempotent.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: The hold is `IN_PAYMENT`. Cancel the order instead.
+          x-assumption: true
+          x-assumption-reason: The docs limit this route to HELD holds but give no code for the refusal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: HOLD_IN_PAYMENT
+                message: This basket is already in payment. Cancel the order instead.
+        '429':
+          description: This account is too fast. `Retry-After` is 10.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Too many requests.
+                retry_after: 10
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/orders:
+    post:
+      tags: [orders]
+      operationId: checkout
+      summary: Start checkout for a hold
+      description: |
+        Moves the hold `HELD -> IN_PAYMENT`, sets `payment_deadline` to now + 10 minutes,
+        spends the admission token, appends the checkout command and answers `202`.
+        The payment itself is started asynchronously by a worker; follow it with
+        `GET /v1/orders/{order_id}`.
+
+        Requires login and ownership of a live hold. **No admission token**: the hold is
+        the proof of admission. Purchase grace applies.
+
+        **There is no amount field.** The amount comes from the hold; a request that
+        includes one is rejected. One checkout per hold: a repeat derives the same
+        `order_id`. Limit: 5/min per hold.
+      security:
+        - accessToken: []
+          deviceProof: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutRequest'
+            example:
+              hold_id: hold_EXAMPLE_1
+              payment_method:
+                type: upi_intent
+      responses:
+        '202':
+          description: |
+            Accepted. The order row does not exist yet; it is created when a worker
+            consumes the command, normally well under a second later and up to 30 s under
+            load. With the signed receipt, the signed-in owner gets `ACCEPTED` from
+            `GET /v1/orders/{order_id}` before the order row exists. The receipt is not a
+            credential: login and ownership are still required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutAccepted'
+              example:
+                order_id: 8841.00000000-0000-5000-8000-000000000001
+                receipt:
+                  order_id: 8841.00000000-0000-5000-8000-000000000001
+                  hold_id: hold_EXAMPLE_1
+                  user_id: usr_EXAMPLE_1
+                  accepted_at: '2030-01-01T10:02:10Z'
+                  token: EXAMPLE_SIGNED_RECEIPT
+        '400':
+          description: The request is malformed, or it contains an amount.
+          x-assumption: true
+          x-assumption-reason: The docs say a request with an amount is rejected but give no code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: INVALID_REQUEST
+                message: The amount is taken from the hold and must not be sent.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '410':
+          description: |
+            The hold has expired or no longer exists ("your basket expired"). Checkout is
+            refused before any money is requested. If the hold was lost in a declared
+            Redis rebuild, the response carries a re-entry token.
+          x-assumption: true
+          x-assumption-reason: The docs say checkout is refused for an expired or missing hold but give no code; 410 is chosen.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                expired:
+                  summary: Basket expired
+                  value:
+                    code: HOLD_EXPIRED
+                    message: Your basket expired. You have not been charged.
+                lostInRebuild:
+                  summary: Basket lost through our fault
+                  value:
+                    code: HOLD_EXPIRED
+                    message: Your basket was lost. You can reserve again without queueing.
+                    reentry_token: EXAMPLE_REENTRY_TOKEN
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+        '429':
+          description: Too many checkout requests for this hold. `Retry-After` is 5.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Too many checkout requests.
+                retry_after: 5
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    get:
+      tags: [orders]
+      operationId: listMyOrders
+      summary: The customer's open and recent orders
+      description: |
+        The way back to an order from another device or after closing the browser. Each
+        order carries its current payment step; a UPI Intent or QR step is shown again.
+        Limit: 10/min per account.
+      security:
+        - accessToken: []
+          deviceProof: []
+      responses:
+        '200':
+          description: Open and recent orders.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderList'
+              example:
+                orders:
+                  - order_id: 8841.00000000-0000-5000-8000-000000000001
+                    hold_id: hold_EXAMPLE_1
+                    event_id: '8841'
+                    state: CONFIRMED
+                    amount: 500000
+                    currency: INR
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          description: This account is too fast. `Retry-After` is 10.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Too many requests.
+                retry_after: 10
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/orders/{order_id}/payments:
+    post:
+      tags: [payments]
+      operationId: startPaymentAttempt
+      summary: Retry the payment, pay another way, or pay again in payment recovery
+      description: |
+        Starts a new payment attempt on the same order. `202`; the attempt is created by
+        a worker, which re-checks everything in PostgreSQL.
+
+        - Order `PENDING`: the payment window (`payment_deadline`) must have at least
+          2 minutes left, fewer than 3 attempts used, no cancel requested. A retry does
+          not extend the window. If an attempt is waiting for the customer
+          (`ACTION_REQUIRED`), it is closed at the provider first ("pay another way")
+          and the new one starts when the provider confirms it unpaid.
+        - Order `PAYMENT_RECOVERY`: at least 2 minutes left before `recovery_deadline`,
+          fewer than 3 recovery attempts used.
+        - An attempt in `UNKNOWN` blocks a new one until it is resolved.
+
+        Limits: 5 requests/min per order; 3 attempts per phase. Purchase grace applies.
+      security:
+        - accessToken: []
+          deviceProof: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentRequest'
+            example:
+              payment_method:
+                type: card
+      responses:
+        '202':
+          description: Accepted. Follow the new attempt with `GET /v1/orders/{order_id}`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandAccepted'
+              example:
+                order_id: 8841.00000000-0000-5000-8000-000000000001
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            A new attempt is not allowed. Do not retry. `ATTEMPTS_EXHAUSTED`: three
+            attempts used in this phase. `ORDER_NOT_PAYABLE`: any other documented
+            refusal (less than 2 minutes left, an attempt still unresolved, a cancel
+            requested, or the order is not `PENDING` or `PAYMENT_RECOVERY`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                attemptsExhausted:
+                  summary: Three attempts used
+                  value:
+                    code: ATTEMPTS_EXHAUSTED
+                    message: No payment attempts are left for this order.
+                notPayable:
+                  summary: Too little time left
+                  value:
+                    code: ORDER_NOT_PAYABLE
+                    message: There is not enough time left to start another payment.
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+        '429':
+          description: Too many requests for this order. `Retry-After` is 10.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Too many payment requests.
+                retry_after: 10
+        '503':
+          description: |
+            Retryable. Returned when the hold is missing (Redis rebuild) and the read model
+            is unavailable too. Payment deadlines of open orders are extended by the length
+            of the pause.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: UNAVAILABLE
+                message: Please try again in a moment. Your payment time has been extended.
+                retry_after: 3
+
+  /v1/orders/{order_id}/payments/status-checks:
+    post:
+      tags: [payments]
+      operationId: checkPayment
+      summary: Ask the server to check the open payment once ("I am back from the bank")
+      description: |
+        Asks the server to query the provider once for the open attempt. The client's
+        own claim of success is never used; the result reaches the client through
+        `GET /v1/orders/{order_id}`.
+
+        One provider query per attempt. Limit: 6/min per order. Beyond either bound the
+        answer is `200` with the current status and **no** provider query, never an
+        error. Purchase grace applies. No request body.
+      security:
+        - accessToken: []
+          deviceProof: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: No provider query was made (already made for this attempt, or over the limit). The current status is returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+              example:
+                order_id: 8841.00000000-0000-5000-8000-000000000001
+                hold_id: hold_EXAMPLE_1
+                event_id: '8841'
+                state: PENDING
+                amount: 500000
+                currency: INR
+                payment_deadline: '2030-01-01T10:12:10Z'
+                payment:
+                  attempt_id: 8841.00000000-0000-5000-8000-000000000001:1
+                  attempt_no: 1
+                  phase: CHECKOUT
+                  state: ACTION_REQUIRED
+                  method: upi_intent
+                  action_deadline: '2030-01-01T10:07:10Z'
+                poll_after: 2
+        '202':
+          description: A status query was queued for the open attempt.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandAccepted'
+              example:
+                order_id: 8841.00000000-0000-5000-8000-000000000001
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/orders/{order_id}/cancellations:
+    post:
+      tags: [orders]
+      operationId: cancelOrderInPayment
+      summary: Cancel an order that is still in payment
+      description: |
+        Customer cancel while the order is `ACCEPTED` or `PENDING`. `202`. The request
+        itself releases nothing: the units are released only when the provider confirms
+        that no money moved. If a single-step payment had already gone through, the
+        order is `CONFIRMED` instead and the customer is told so.
+
+        A cancel cannot be withdrawn. Idempotent: a replay, or a cancel of an order that
+        is already `FAILED`, gets the same response. Never shed. Limit: 3/min per order.
+        Afterwards the customer rejoins the queue at the back. No request body.
+      security:
+        - accessToken: []
+          deviceProof: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Cancel accepted. Follow the outcome with `GET /v1/orders/{order_id}`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandAccepted'
+              example:
+                order_id: 8841.00000000-0000-5000-8000-000000000001
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: The order is `CONFIRMED` or later. Cancellation of a confirmed order is a different path (doc 7, section 7.2).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: ORDER_CONFIRMED
+                message: This order is already confirmed.
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+        '429':
+          description: Too many cancel requests for this order. `Retry-After` is 10.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Too many cancel requests.
+                retry_after: 10
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/orders/{order_id}:
+    get:
+      tags: [orders]
+      operationId: getOrder
+      summary: Order status (poll or SSE)
+      description: |
+        The order, its current payment step and, while a bank challenge is open, the
+        `next_action` the client must show. This is the channel that delivers the bank
+        challenge, so status for orders in payment is never shed.
+
+        **Credentials.** Login and ownership of the order. Purchase grace applies, so a
+        token that expired during the bank challenge still works.
+
+        **Straight after checkout.** When the owner presents the checkout receipt
+        (`Order-Receipt`) and no order row exists yet, the answer is `200` with state `ACCEPTED` and a `poll_after`. It is never `404` for
+        an accepted order.
+
+        **Polling** (`Accept: application/json`). Wait `poll_after` seconds (1-5)
+        between requests. Limit: 1/s with burst 5 per order and device.
+
+        **Streaming** (`Accept: text/event-stream`). The server sends the order each
+        time it changes. Limit: 2 open streams per order, 4 per account. When a pod is
+        at its stream cap the request is answered as a poll, with `application/json`
+        and a `poll_after`, never refused; the client must then fall back to polling.
+        A client should also fall back to polling if the stream breaks.
+      security:
+        - accessToken: []
+          deviceProof: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/OrderReceipt'
+      responses:
+        '200':
+          description: The order. A JSON document for a poll, or a stream of events.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+              examples:
+                accepted:
+                  summary: Accepted, no order row yet (receipt)
+                  value:
+                    order_id: 8841.00000000-0000-5000-8000-000000000001
+                    hold_id: hold_EXAMPLE_1
+                    state: ACCEPTED
+                    poll_after: 1
+                actionRequired:
+                  summary: Bank challenge to show
+                  value:
+                    order_id: 8841.00000000-0000-5000-8000-000000000001
+                    hold_id: hold_EXAMPLE_1
+                    event_id: '8841'
+                    state: PENDING
+                    unit_ids: [unit_EXAMPLE_1, unit_EXAMPLE_2]
+                    amount: 500000
+                    currency: INR
+                    payment_deadline: '2030-01-01T10:12:10Z'
+                    payment:
+                      attempt_id: 8841.00000000-0000-5000-8000-000000000001:1
+                      attempt_no: 1
+                      phase: CHECKOUT
+                      state: ACTION_REQUIRED
+                      method: upi_intent
+                      next_action:
+                        type: upi_intent
+                        intent_url: upi://pay?pa=example@upi&tr=EXAMPLE_REFERENCE
+                      action_deadline: '2030-01-01T10:07:10Z'
+                    poll_after: 2
+                confirmed:
+                  summary: Confirmed
+                  value:
+                    order_id: 8841.00000000-0000-5000-8000-000000000001
+                    hold_id: hold_EXAMPLE_1
+                    event_id: '8841'
+                    state: CONFIRMED
+                    unit_ids: [unit_EXAMPLE_1, unit_EXAMPLE_2]
+                    amount: 500000
+                    currency: INR
+                    payment:
+                      attempt_id: 8841.00000000-0000-5000-8000-000000000001:1
+                      attempt_no: 1
+                      phase: CHECKOUT
+                      state: PAID
+                      method: upi_intent
+                failedWithReentry:
+                  summary: Failed through no fault of the customer
+                  value:
+                    order_id: 8841.00000000-0000-5000-8000-000000000002
+                    hold_id: hold_EXAMPLE_2
+                    event_id: '8841'
+                    state: FAILED
+                    close_reason: PAYMENT_UNRESOLVED
+                    amount: 500000
+                    currency: INR
+                    reentry_token: EXAMPLE_REENTRY_TOKEN
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/OrderStatusStream'
+              example: |
+                data: {"order_id":"8841.00000000-0000-5000-8000-000000000001","hold_id":"hold_EXAMPLE_1","state":"PENDING","payment":{"attempt_id":"8841.00000000-0000-5000-8000-000000000001:1","attempt_no":1,"state":"ACTION_REQUIRED"}}
+
+                data: {"order_id":"8841.00000000-0000-5000-8000-000000000001","hold_id":"hold_EXAMPLE_1","state":"CONFIRMED","payment":{"attempt_id":"8841.00000000-0000-5000-8000-000000000001:1","attempt_no":1,"state":"PAID"}}
+
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          description: |
+            Polling faster than 1/s (`Retry-After` is 1), or one stream too many for this
+            order or account.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: RATE_LIMITED
+                message: Polling too fast.
+                retry_after: 1
+        '503':
+          description: |
+            The read model is unavailable. The body carries `poll_after`. The owner presenting a
+            valid receipt is still answered `200` with state `ACCEPTED`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: UNAVAILABLE
+                message: Status is temporarily unavailable. Your order is not affected.
+                poll_after: 5
+
+  /v1/webhooks/psp/{provider}:
+    post:
+      tags: [provider callbacks]
+      operationId: receivePspWebhook
+      summary: Payment provider webhook
+      description: |
+        Not user traffic. One path and one signing secret per provider. The webhook service
+        verifies the provider's signature, stamps the provider on the event and
+        publishes it to `payment.events`; a worker de-duplicates on the provider's event
+        ID. Carries payment results and dispute notices.
+
+        A valid signature is never rate limited and the route is never shed. Requests
+        with an invalid signature are limited to 10/s per IP and then dropped at the
+        edge. The body is whatever the provider sends; its shape is the provider's.
+      security:
+        - pspSignature: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          description: The provider this path belongs to.
+          schema:
+            type: string
+          example: example-psp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PspWebhookEvent'
+            example:
+              id: evt_psp_EXAMPLE_1
+              type: payment.succeeded
+              reference: 8841.00000000-0000-5000-8000-000000000001:1
+      responses:
+        '200':
+          description: Verified and published. A duplicate gets the same answer.
+          x-assumption: true
+          x-assumption-reason: The docs do not give the acknowledgement code; providers accept any 2xx.
+        '401':
+          description: The signature is not valid for this provider.
+          x-assumption: true
+          x-assumption-reason: The docs do not give a response code for a bad signature.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: INVALID_SIGNATURE
+                message: Signature verification failed.
+        '503':
+          description: Overloaded. The provider retries; the deadline sweeper covers any gap.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: UNAVAILABLE
+                message: Try again.
+
+components:
+  securitySchemes:
+    accessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access token issued by our auth service: a JWT signed with ES256, valid
+        15 minutes, with claims `sub`, `sid`, `dk` (thumbprint of the device key),
+        `iat`, `exp`. Verified locally at the edge and gateway.
+
+        Purchase grace: on `POST /v1/orders`, `DELETE /v1/holds/{hold_id}`, `GET /v1/orders/{order_id}`
+        and the `/v1/orders/{order_id}/...` routes a token up to 45 minutes past its expiry is
+        accepted if the signature, device proof and revocation list all pass.
+        `POST /v1/events/{event_id}/holds` always needs an unexpired token.
+    deviceProof:
+      type: apiKey
+      in: header
+      name: Device-Proof
+      x-assumption: true
+      description: |
+        Proof signed with the device's private key (non-extractable P-256) over the
+        method, the path, a timestamp accepted within 60 s and a hash of the access
+        token: the proof-of-possession idea of DPoP (RFC 9449) applied to our tokens.
+        Assumption: the header name and the encoding of the proof are not defined in the docs.
+    admissionToken:
+      type: apiKey
+      in: header
+      name: Admission-Token
+      x-assumption: true
+      description: |
+        Minted by the edge and returned by `GET /v1/events/{event_id}/queue-entries/current` when that call
+        carries the queue token and the account's position is called. HMAC, bound to the
+        account, the device key and the event, valid 10 minutes. Needed only on
+        `POST /v1/events/{event_id}/holds`; spent when checkout starts.
+        Assumption: the header name is not defined in the docs.
+    reentryToken:
+      type: apiKey
+      in: header
+      name: Reentry-Token
+      x-assumption: true
+      description: |
+        Priority re-entry after a failure that was not the customer's. Same format as
+        an admission token, marked `reentry`, bound to user and event, valid 10 minutes,
+        single use. Accepted on `POST /v1/events/{event_id}/holds` in place of the admission token.
+        Assumption: the header name is not defined in the docs.
+    queueToken:
+      type: apiKey
+      in: header
+      name: Queue-Token
+      x-assumption: true
+      description: |
+        Signed by the edge: `{event_id, user_id, device key, position, issued_at}`. The
+        edge mints the admission token when `position <= now_serving`. Used only on
+        `GET /v1/events/{event_id}/queue-entries/current`, with the access token and device proof, to collect
+        the admission token.
+        Assumption: the header name is not defined in the docs.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh_token
+      x-assumption: true
+      description: |
+        Web only. Opaque refresh token, 30 days sliding, rotated on every use, in an
+        `HttpOnly`, `Secure`, `SameSite=Lax` cookie scoped to the auth host.
+        Assumption: the cookie name is not defined in the docs.
+    pspSignature:
+      type: apiKey
+      in: header
+      name: Psp-Signature
+      x-assumption: true
+      description: |
+        The provider's signature over the webhook body, checked with that provider's
+        secret. Assumption: a placeholder name; the real header is whatever each provider sends.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        A key the client generates per logical request. The response is stored and
+        replayed for the same key (24 h). The same key with a different body is
+        rejected with `422`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        x-assumption: true
+        description: 'Assumption: the docs set no format or length for the key; a bounded opaque string is the minimum.'
+      example: 00000000-0000-4000-8000-000000000001
+    EventId:
+      name: event_id
+      in: path
+      required: true
+      description: The event (the drop).
+      schema:
+        type: string
+      example: '8841'
+    OrderId:
+      name: order_id
+      in: path
+      required: true
+      description: The order, as returned by `POST /v1/orders`. Its text form is `<event_id>.<uuid>` (doc 3, section 3.2); clients treat it as opaque.
+      schema:
+        type: string
+      example: 8841.00000000-0000-5000-8000-000000000001
+    HoldId:
+      name: hold_id
+      in: path
+      required: true
+      description: The hold returned by `POST /v1/events/{event_id}/holds`.
+      schema:
+        type: string
+      example: hold_EXAMPLE_1
+    OrderReceipt:
+      name: Order-Receipt
+      in: header
+      required: false
+      x-assumption: true
+      description: |
+        The receipt token from `POST /v1/orders`. Not a credential: login and ownership
+        are still required. It lets the service answer `ACCEPTED` before the order row
+        exists. Assumption: the header name is not defined in the docs.
+      schema:
+        type: string
+      example: EXAMPLE_SIGNED_RECEIPT
+
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying, jittered by the server. Overrides the client's own timers.
+      schema:
+        type: integer
+        minimum: 0
+      example: 3
+
+  responses:
+    BadRequest:
+      description: The request is malformed.
+      x-assumption: true
+      x-assumption-reason: The docs do not give a response code for a malformed request.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INVALID_REQUEST
+            message: The request body is not valid.
+    Unauthorized:
+      description: |
+        A required credential is missing or not valid: access token, device proof, or the
+        queue, admission or re-entry token for this route. Every route that changes state
+        or returns personal data answers `401` at the edge or gateway without them.
+      x-assumption: true
+      x-assumption-reason: The docs describe the checks but give no response code for failing them.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNAUTHENTICATED
+            message: Sign in again.
+    Forbidden:
+      description: The hold or order belongs to another account.
+      x-assumption: true
+      x-assumption-reason: The docs require ownership but give no response code for failing it.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: FORBIDDEN
+            message: This order belongs to another account.
+    NotFound:
+      description: |
+        No such order for this caller. Never returned for an order accepted at checkout
+        while its receipt is valid; a receipt older than 15 minutes with still no order
+        is treated as an error.
+      x-assumption: true
+      x-assumption-reason: The docs rule out 404 for an accepted order but do not say what an unknown order returns.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: NOT_FOUND
+            message: Order not found.
+    IdempotencyKeyReused:
+      description: The same `Idempotency-Key` was used with a different request body.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: IDEMPOTENCY_KEY_REUSED
+            message: This key was already used with a different request.
+    RateLimited:
+      description: This caller is too fast. Wait for `Retry-After`.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: RATE_LIMITED
+            message: Too many requests.
+            retry_after: 10
+    Unavailable:
+      description: |
+        Retryable. The route is shedding load, a dependency is unavailable or being
+        rebuilt, or checkout is paused. Deadlines of open holds and orders are extended
+        by the length of an incident.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNAVAILABLE
+            message: Please try again in a moment.
+            retry_after: 3
+
+  schemas:
+    OrderState:
+      type: string
+      description: |
+        Order states, exactly as in doc 2, section 2.5. `ACCEPTED` exists before the
+        order row does. `FAILED` and `CANCELLED` are final.
+      enum:
+        - ACCEPTED
+        - PENDING
+        - CONFIRMED
+        - PAYMENT_RECOVERY
+        - DISPUTED
+        - FAILED
+        - CANCELLED
+
+    PaymentAttemptState:
+      type: string
+      description: |
+        Payment-attempt states, exactly as in doc 2, section 2.5. Active (money may
+        still move): `CREATED`, `ACTION_REQUIRED`, `UNKNOWN`. Kept (this attempt is the
+        order's payment): `AUTHORISED`, `PAID`. Everything else is closed.
+      enum:
+        - CREATED
+        - ACTION_REQUIRED
+        - AUTHORISED
+        - PAID
+        - DECLINED
+        - UNKNOWN
+        - EXPIRED
+        - CANCELLED
+        - ABANDONED
+        - CAPTURE_FAILED
+        - VOIDED
+        - REFUNDED
+        - CHARGED_BACK
+
+    HoldState:
+      type: string
+      description: State of a hold in Redis (doc 2, section 2.4).
+      enum:
+        - HELD
+        - IN_PAYMENT
+
+    PaymentMethodType:
+      type: string
+      x-assumption: true
+      description: |
+        The payment methods named in doc 7.
+        Assumption: the docs name the methods but not their wire values.
+      enum:
+        - card
+        - upi_intent
+        - upi_qr
+        - upi_collect
+        - netbanking
+        - wallet
+
+    PaymentMethod:
+      type: object
+      description: |
+        Never card details: card numbers are entered in the provider's hosted fields or
+        SDK, and only the provider's token is sent here (doc 8, section 8.6).
+      required: [type]
+      additionalProperties: false
+      properties:
+        type:
+          $ref: '#/components/schemas/PaymentMethodType'
+        token:
+          type: string
+          x-assumption: true
+          description: |
+            The provider's token for the payment method, from its hosted fields or SDK.
+            For cards it stands in for the card; in the authenticate-first variant it is
+            the single-use token issued after the client authenticated the payer, and the
+            authenticated amount must equal the hold's. Assumption: the docs say the client
+            sends this token but not the field name.
+
+    Hold:
+      type: object
+      description: A basket. Lives 5 minutes as `HELD`; after checkout it is `IN_PAYMENT` until the order closes.
+      required: [hold_id, state, unit_ids, amount, currency, expires_at]
+      properties:
+        hold_id:
+          type: string
+        state:
+          $ref: '#/components/schemas/HoldState'
+        unit_ids:
+          type: array
+          description: The units taken. A seat is a unit with a location; a general-admission ticket is a unit without one.
+          items:
+            type: string
+        amount:
+          type: integer
+          x-assumption: true
+          description: |
+            Units x price list + fees, computed by the server. For display only.
+            Assumption: an integer in the currency's minor unit; the docs do not define the representation.
+        currency:
+          type: string
+          description: ISO 4217 code.
+        expires_at:
+          type: string
+          format: date-time
+          description: When a `HELD` hold is released if checkout has not started.
+        payment_deadline:
+          type: string
+          format: date-time
+          description: Set at checkout (checkout time + 10 minutes). Present once the hold is `IN_PAYMENT`.
+
+    ReserveRequest:
+      type: object
+      x-assumption: true
+      description: |
+        What to reserve. General admission sends `quantity`; a seated event sends the
+        chosen `seat_ids`, taken all or nothing.
+        Assumption: the docs define a quantity or chosen seats per event but not the field names.
+      required: [event_id]
+      additionalProperties: false
+      properties:
+        event_id:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+          description: Number of units. Bounded by the event's `max_units_per_account`.
+        seat_ids:
+          type: array
+          minItems: 1
+          items:
+            type: string
+
+    CheckoutRequest:
+      type: object
+      description: There is no amount field; a request that includes one is rejected.
+      required: [hold_id, payment_method]
+      additionalProperties: false
+      properties:
+        hold_id:
+          type: string
+        payment_method:
+          $ref: '#/components/schemas/PaymentMethod'
+
+    PaymentRequest:
+      type: object
+      required: [payment_method]
+      additionalProperties: false
+      properties:
+        payment_method:
+          $ref: '#/components/schemas/PaymentMethod'
+
+    Receipt:
+      type: object
+      description: |
+        Signed receipt `{order_id, hold_id, user_id, accepted_at}`, issued by the
+        purchase service at checkout and bound to the account, the order and the hold.
+      required: [order_id, hold_id, user_id, accepted_at, token]
+      properties:
+        order_id:
+          type: string
+        hold_id:
+          type: string
+        user_id:
+          type: string
+        accepted_at:
+          type: string
+          format: date-time
+        token:
+          type: string
+          x-assumption: true
+          description: 'Assumption: the signed, compact form of the receipt, sent as `Order-Receipt` on `GET /v1/orders/{order_id}`; the docs do not define how the signature is carried.'
+
+    CheckoutAccepted:
+      type: object
+      required: [order_id, receipt]
+      properties:
+        order_id:
+          type: string
+        receipt:
+          $ref: '#/components/schemas/Receipt'
+
+    CommandAccepted:
+      type: object
+      x-assumption: true
+      description: 'Assumption: the docs give `202` for these routes but no body; the order ID is the minimum.'
+      required: [order_id]
+      properties:
+        order_id:
+          type: string
+
+    NextAction:
+      type: object
+      x-assumption: true
+      description: |
+        What the client must show so the customer can act: a 3-D Secure redirect or SDK
+        parameters, a UPI intent link, or a QR code. Stored from the provider's answer.
+        Assumption: the docs name these kinds but not the shape; `type` plus provider-specific fields is the minimum.
+      required: [type]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+
+    PaymentAttempt:
+      type: object
+      description: One attempt to pay for an order. An order has at most one active attempt and at most one kept payment.
+      required: [attempt_id, attempt_no, state]
+      properties:
+        attempt_id:
+          type: string
+          description: '`order_id:n`.'
+        attempt_no:
+          type: integer
+          minimum: 1
+          maximum: 6
+          description: 1 to 3 in the checkout phase; numbering continues in payment recovery, so 6 at most.
+        phase:
+          type: string
+          enum: [CHECKOUT, RECOVERY]
+        state:
+          $ref: '#/components/schemas/PaymentAttemptState'
+        method:
+          $ref: '#/components/schemas/PaymentMethodType'
+        next_action:
+          $ref: '#/components/schemas/NextAction'
+        action_deadline:
+          type: string
+          format: date-time
+          description: |
+            When the customer's time to act ends (card and UPI Intent or QR 5 minutes,
+            net banking or wallet 6 minutes; never later than 30 s before the deadline
+            that applies to the order). Present while the state is `ACTION_REQUIRED`.
+
+    Order:
+      type: object
+      description: |
+        Order status as served from the read model. With state `ACCEPTED` only
+        `order_id`, `hold_id`, `state` and `poll_after` are present.
+      required: [order_id, hold_id, state]
+      properties:
+        order_id:
+          type: string
+        hold_id:
+          type: string
+        event_id:
+          type: string
+        state:
+          $ref: '#/components/schemas/OrderState'
+        close_reason:
+          type: string
+          description: |
+            Why a `FAILED` or `CANCELLED` order closed; it decides what the customer may
+            do next. Values named in the docs: `UNITS_UNAVAILABLE`, `LIMIT_EXCEEDED`,
+            `PAYMENT_UNRESOLVED`, `ATTEMPTS_EXHAUSTED`, `PAYMENT_TIMEOUT`,
+            `CUSTOMER_CANCELLED`. The docs do not name the reasons for cancellations
+            after confirmation, so this is not a closed enum.
+        unit_ids:
+          type: array
+          items:
+            type: string
+        amount:
+          type: integer
+          x-assumption: true
+          description: 'Assumption: an integer in the currency''s minor unit, as on the hold.'
+        currency:
+          type: string
+          description: ISO 4217 code.
+        payment_deadline:
+          type: string
+          format: date-time
+          description: End of the payment window. Not extended by retries; only by an operational extension.
+        recovery_deadline:
+          type: string
+          format: date-time
+          description: Present in `PAYMENT_RECOVERY`. Entry into recovery + 60 minutes, shortened if needed to end before doors open.
+        cancel_requested_at:
+          type: string
+          format: date-time
+          description: Set once when the customer cancels during payment. While the order is still `PENDING` the client shows "cancelling - waiting for your bank".
+        payment:
+          $ref: '#/components/schemas/PaymentAttempt'
+          x-assumption: true
+          description: 'The current payment step. Assumption: the docs return the current step with its `next_action`; whether earlier attempts are listed is not defined, so only the latest is carried.'
+        reentry_token:
+          type: string
+          description: |
+            Present when the order closed for a reason that was not the customer's
+            (`UNITS_UNAVAILABLE`, `PAYMENT_UNRESOLVED`). Use on `POST /v1/events/{event_id}/holds`.
+        poll_after:
+          type: integer
+          minimum: 1
+          description: Seconds to wait before the next poll (1-5). Server-controlled.
+
+    OrderList:
+      type: object
+      x-assumption: true
+      description: 'Assumption: the docs define the content (open and recent orders and tickets) but no envelope, paging or ticket shape; a plain list of orders is the minimum.'
+      required: [orders]
+      properties:
+        orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/Order'
+
+    OrderStatusStream:
+      type: string
+      description: |
+        A server-sent event stream. Each event's `data` field is one JSON document with
+        the `Order` schema, sent when the order changes. If the stream cannot be opened
+        or breaks, the client polls.
+      x-assumption: true
+      x-assumption-reason: The docs define SSE as an alternative to polling but no event names; unnamed events whose data is the Order are the minimum.
+      contentMediaType: application/json
+      contentSchema:
+        $ref: '#/components/schemas/Order'
+
+    QueueStatus:
+      type: object
+      description: '`{now_serving, eta_hint, poll_after}`: identical for every user of an event, cached at the CDN. `admission_token` is added only on a call with a valid queue token whose position has been called.'
+      required: [now_serving, poll_after]
+      properties:
+        now_serving:
+          type: integer
+          minimum: 0
+          description: Positions up to this number have been admitted.
+        eta_hint:
+          type: integer
+          minimum: 0
+          x-assumption: true
+          description: 'Assumption: a rough wait in seconds; the docs name the field but not its type.'
+        poll_after:
+          type: integer
+          minimum: 5
+          description: Seconds to wait before the next poll. Jittered; never below 5.
+        sale_state:
+          type: string
+          x-assumption: true
+          enum: [OPEN, ALL_HELD, SOLD_OUT]
+          description: |
+            `ALL_HELD`: every unit is in a basket or in payment and admission is paused.
+            `SOLD_OUT`: set at the edge when everything is sold.
+            Assumption: the docs say queued users are told of both but not how; one field on this object is the minimum.
+        admission_token:
+          type: string
+          description: Present only on a call with a valid queue token, access token and device proof, when `position <= now_serving`. See the `admissionToken` scheme.
+
+    QueueJoinResponse:
+      type: object
+      required: [queue_token]
+      properties:
+        queue_token:
+          type: string
+          description: Signed `{event_id, user_id, device key, position, issued_at}`.
+        position:
+          type: integer
+          minimum: 1
+          x-assumption: true
+          description: 'Assumption: the position repeated outside the token for display. Absent in the pre-queue, before the draw at T-0.'
+
+    SignUpRequest:
+      type: object
+      required: [user_id, password, turnstile_token]
+      additionalProperties: false
+      properties:
+        user_id:
+          type: string
+        password:
+          type: string
+          minLength: 10
+          x-assumption: true
+          description: 'Stored only as an Argon2id hash. Assumption: the minimum length of 10.'
+        turnstile_token:
+          type: string
+          description: Single-use, short-lived token from the Turnstile widget; verified server-side.
+
+    SessionRequest:
+      type: object
+      required: [user_id, password, turnstile_token, device_public_key]
+      additionalProperties: false
+      properties:
+        user_id:
+          type: string
+        password:
+          type: string
+        turnstile_token:
+          type: string
+          description: Single-use, short-lived token from the Turnstile widget; verified server-side before the password.
+        device_public_key:
+          type: object
+          description: The device's P-256 public key as a JWK.
+          additionalProperties: true
+
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          x-assumption: true
+          description: 'Mobile only; web clients send the cookie. Assumption: the docs say mobile keeps the token in secure storage but not how it is sent.'
+
+    TokenResponse:
+      type: object
+      x-assumption: true
+      description: 'Assumption: field names are not defined in the docs; the OAuth 2.0 names are used.'
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          description: Seconds; 900.
+        refresh_token:
+          type: string
+          description: Mobile only. On the web it is set as a cookie.
+
+    PspWebhookEvent:
+      type: object
+      description: Opaque to this specification. The body is defined by each provider and is verified by signature, not by schema.
+      additionalProperties: true
+
+    ErrorCode:
+      type: string
+      description: |
+        Machine-readable code.
+
+        Named in the docs: `RATE_LIMITED`, `LIMIT_REACHED`, `ADMISSION_USED`,
+        `ATTEMPTS_EXHAUSTED`.
+
+        Assumptions, because the docs describe the refusal but name no code:
+        `ALL_HELD` (a state name in the docs, used here as a code), `SOLD_OUT`, `HOLD_EXPIRED`, `HOLD_IN_PAYMENT`, `ORDER_NOT_PAYABLE`,
+        `ORDER_CONFIRMED`, `IDEMPOTENCY_KEY_REUSED`, `INVALID_REQUEST`,
+        `UNAUTHENTICATED`, `SESSION_ENDED`, `FORBIDDEN`, `NOT_FOUND`,
+        `INVALID_SIGNATURE`, `SIGN_IN_BUSY`, `SIGN_IN_FAILED`, `USER_ID_TAKEN`, `UNAVAILABLE`.
+      x-assumption: true
+      enum:
+        - RATE_LIMITED
+        - LIMIT_REACHED
+        - ADMISSION_USED
+        - ATTEMPTS_EXHAUSTED
+        - ALL_HELD
+        - SOLD_OUT
+        - HOLD_EXPIRED
+        - HOLD_IN_PAYMENT
+        - ORDER_NOT_PAYABLE
+        - ORDER_CONFIRMED
+        - IDEMPOTENCY_KEY_REUSED
+        - INVALID_REQUEST
+        - UNAUTHENTICATED
+        - SESSION_ENDED
+        - FORBIDDEN
+        - NOT_FOUND
+        - INVALID_SIGNATURE
+        - SIGN_IN_BUSY
+        - SIGN_IN_FAILED
+        - USER_ID_TAKEN
+        - UNAVAILABLE
+
+    Error:
+      type: object
+      description: The one error shape. `code` is for programs, `message` for people.
+      required: [code, message]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+        retry_after:
+          type: integer
+          minimum: 0
+          x-assumption: true
+          description: 'Assumption: the `Retry-After` header repeated in the body for clients that cannot read headers.'
+        poll_after:
+          type: integer
+          minimum: 1
+          description: On a `503` from order status, seconds to wait before polling again.
+        reentry_token:
+          type: string
+          description: Present when the purchase service refuses a hold lost in a declared rebuild.

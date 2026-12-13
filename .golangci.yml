@@ -1,0 +1,40 @@
+# Lint config for `make lint`. Zero findings is the gate; `//nolint` is not allowed
+# anywhere (make lint fails on one), so every exception is listed here with a reason.
+version: "2"
+run:
+  tests: true
+linters:
+  default: standard            # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - unconvert
+  settings:
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: var-naming
+        - name: indent-error-flow
+        - name: errorf
+    gosec:
+      excludes:
+        - G404   # math/rand is used for retry jitter and load-test mixes, never for secrets
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [gosec, noctx, bodyclose]
+      # Dev-only in-cluster git host: the CGI CVE (httpoxy) affects Go < 1.6.3, and the
+      # git arguments are constants.
+      - path: tools/gitserver/handler\.go
+        text: "G504|G204"
+formatters:
+  enable: [gofmt, goimports]
+  settings:
+    goimports:
+      local-prefixes: [ticketing]

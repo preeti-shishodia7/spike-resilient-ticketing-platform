@@ -1,0 +1,40 @@
+# Secrets — never commit (see README "Secrets policy")
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+id_rsa*
+credentials*.json
+secrets*.y*ml
+
+# Build output
+/bin/
+/.bin/
+*.test
+*.out
+coverage*.txt
+vendor/
+
+# Local runtime state (generated passwords, signing key, port-forward pids, logs)
+/.run/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# draw.io temp files
+*.bkp
+*.dtmp
+
+# Assignment brief (not ours to publish)
+Assignment*.pdf
+
+# Browser-automation screenshots
+.playwright-mcp/

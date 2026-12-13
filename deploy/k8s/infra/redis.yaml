@@ -1,0 +1,46 @@
+# Inventory gate (hot keys, Lua scripts). Single node here; Redis Cluster/Sentinel in production.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis, namespace: ticketing}
+spec:
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--save", "", "--appendonly", "no", "--maxmemory", "512mb"]
+          ports: [{containerPort: 6379}]
+          readinessProbe: {exec: {command: ["redis-cli", "ping"]}, periodSeconds: 3}
+          resources: {requests: {cpu: 200m, memory: 128Mi}, limits: {memory: 640Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: ticketing}
+spec: {selector: {app: redis}, ports: [{port: 6379}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redisinsight, namespace: ticketing}
+spec:
+  selector: {matchLabels: {app: redisinsight}}
+  template:
+    metadata: {labels: {app: redisinsight}}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: redisinsight
+          image: redis/redisinsight:latest
+          env:
+            - {name: RI_REDIS_HOST, value: redis}
+            - {name: RI_REDIS_PORT, value: "6379"}
+            - {name: RI_REDIS_ALIAS, value: ticketing-inventory}
+          ports: [{containerPort: 5540}]
+          resources: {requests: {cpu: 20m, memory: 128Mi}, limits: {memory: 512Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redisinsight, namespace: ticketing}
+spec: {selector: {app: redisinsight}, ports: [{port: 5540}]}

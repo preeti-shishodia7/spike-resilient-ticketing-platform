@@ -1,0 +1,10 @@
+# Only Go sources go into a build context: never .run/ (generated credentials), docs or binaries.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!tools/emulator
+!tools/loadgen
+!tools/gitserver
+!tools/reservation-check

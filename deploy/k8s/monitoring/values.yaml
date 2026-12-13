@@ -1,0 +1,146 @@
+# kube-prometheus-stack, trimmed for a laptop and for k3s (no etcd/scheduler/controller-manager endpoints).
+fullnameOverride: kps
+# Alertmanager with a null receiver: alerts fire and show in its UI and in Grafana, nobody is paged locally.
+alertmanager:
+  alertmanagerSpec: {resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}}
+  config:
+    route: {receiver: "null", group_by: [alertname], group_wait: 10s, repeat_interval: 1h}
+    receivers: [{name: "null"}]
+defaultRules: {create: false}
+kubeEtcd: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeProxy: {enabled: false}
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 5s
+    evaluationInterval: 15s
+    retention: 12h
+    enableFeatures: [exemplar-storage]   # trace ids on latency samples (Grafana links a point to its trace)
+    resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 1536Mi}}
+    # The ticketing pods are discovered by annotation (prometheus.io/scrape), no CRDs needed in the app.
+    additionalScrapeConfigs:
+      - job_name: ticketing-pods
+        kubernetes_sd_configs: [{role: pod, namespaces: {names: [ticketing]}}]
+        relabel_configs:
+          - {source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape], action: keep, regex: "true"}
+          - {source_labels: [__meta_kubernetes_pod_phase], action: drop, regex: "Pending|Succeeded|Failed"}
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: '([^:]+)(?::\d+)?;(\d+)'
+            replacement: '$1:$2'
+            target_label: __address__
+          - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
+          - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
+          - {source_labels: [__meta_kubernetes_pod_label_app], target_label: app}
+grafana:
+  # adminPassword is passed by scripts/up.sh from the locally generated secrets file.
+  defaultDashboardsTimezone: browser
+  grafana.ini:
+    dashboards: {default_home_dashboard_path: /tmp/dashboards/flash-sale.json}
+    auth.anonymous: {enabled: false}
+  sidecar:
+    dashboards: {enabled: true, label: grafana_dashboard, searchNamespace: ALL}
+    datasources:
+      exemplarTraceIdDestinations: {datasourceUid: tempo, traceIdLabelName: trace_id}
+  additionalDataSources:
+    - {name: Tempo, uid: tempo, type: tempo, access: proxy, url: "http://tempo.ticketing:3200",
+       jsonData: {tracesToMetrics: {datasourceUid: prometheus}, serviceMap: {datasourceUid: prometheus}, nodeGraph: {enabled: true}}}
+kube-state-metrics:
+  metricLabelsAllowlist: ["pods=[app]", "deployments=[app]"]
+
+# SLIs, burn-rate alerts (docs/04 §4.3) and correctness alerts (§4.5). drop.mode silences the
+# saturation alerts during a planned drop; SLO-burn and correctness alerts are never silenced.
+# Thresholds are assumptions sized for the local stack.
+additionalPrometheusRulesMap:
+  ticketing:
+    groups:
+      - name: ticketing-sli
+        interval: 15s
+        rules:
+          # Reservation availability: admitted reserve requests without a server error. 503s from
+          # load shedding (OVERLOADED) and SALE_PAUSED are excluded: they are admission decisions.
+          - record: sli:reserve_errors:ratio_rate5m
+            expr: |
+              (sum(rate(reservations_total{result="error"}[5m])) or vector(0))
+              / clamp_min(sum(rate(reservations_total{result=~"held|sold_out|error"}[5m])), 1e-9)
+          - record: sli:reserve_errors:ratio_rate1h
+            expr: |
+              (sum(rate(reservations_total{result="error"}[1h])) or vector(0))
+              / clamp_min(sum(rate(reservations_total{result=~"held|sold_out|error"}[1h])), 1e-9)
+          - record: sli:reserve_errors:ratio_rate30m
+            expr: |
+              (sum(rate(reservations_total{result="error"}[30m])) or vector(0))
+              / clamp_min(sum(rate(reservations_total{result=~"held|sold_out|error"}[30m])), 1e-9)
+          - record: sli:reserve_errors:ratio_rate6h
+            expr: |
+              (sum(rate(reservations_total{result="error"}[6h])) or vector(0))
+              / clamp_min(sum(rate(reservations_total{result=~"held|sold_out|error"}[6h])), 1e-9)
+          - record: sli:reserve_latency:p99_5m
+            expr: histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{route="POST /v1/events/{event_id}/holds"}[5m])))
+          - record: sli:reserve_fast:ratio_rate5m   # share answered under 500 ms (the p99 SLO as a ratio)
+            expr: |
+              sum(rate(http_request_duration_seconds_bucket{route="POST /v1/events/{event_id}/holds",le="0.5"}[5m]))
+              / clamp_min(sum(rate(http_request_duration_seconds_count{route="POST /v1/events/{event_id}/holds"}[5m])), 1e-9)
+          - record: ticketing:drop_mode
+            expr: max(kill_switch{name="drop.mode"}) or vector(0)
+      - name: ticketing-alerts
+        rules:
+          # 99.95% SLO, error budget 0.05%. Page at 14.4x burn over 1 h and 5 min; 6x over 6 h and 30 min.
+          - alert: ReservationErrorBudgetBurnFast
+            expr: sli:reserve_errors:ratio_rate1h > 14.4 * 0.0005 and sli:reserve_errors:ratio_rate5m > 14.4 * 0.0005
+            labels: {severity: page, kind: slo}
+            annotations: {summary: "Reservation errors burning the 30-day budget in ~2 days", runbook: "docs/04 §4.7"}
+          - alert: ReservationErrorBudgetBurnSlow
+            expr: sli:reserve_errors:ratio_rate6h > 6 * 0.0005 and sli:reserve_errors:ratio_rate30m > 6 * 0.0005
+            labels: {severity: page, kind: slo}
+            annotations: {summary: "Reservation errors burning the 30-day budget in ~5 days", runbook: "docs/04 §4.7"}
+          - alert: ReservationP99OverTarget
+            expr: sli:reserve_latency:p99_5m > 0.5
+            for: 2m
+            labels: {severity: page, kind: slo}
+            annotations: {summary: "Reserve p99 above 500 ms for 2 minutes"}
+          # Saturation: silenced while drop.mode is on.
+          - alert: ConsumerLagAge
+            expr: max by (group) (kafka_consumer_record_age_seconds) > 30 unless on() ticketing:drop_mode == 1
+            for: 1m
+            labels: {severity: warning, kind: saturation}
+            annotations: {summary: "{{ $labels.group }}: records wait more than 30 s"}
+          - alert: LoadShedding
+            expr: sum(rate(load_shed_total[5m])) > 1 unless on() ticketing:drop_mode == 1
+            for: 2m
+            labels: {severity: warning, kind: saturation}
+            annotations: {summary: "Requests refused at a pool limit outside a planned drop"}
+          - alert: PSPBreakerOpen
+            expr: max(psp_circuit_breaker_state) == 2
+            for: 30s
+            labels: {severity: page, kind: dependency}
+            annotations: {summary: "PSP circuit breaker open: new payments fail fast"}
+          - alert: DeadLetters
+            expr: sum by (topic) (increase(dead_lettered_total[10m])) > 0
+            labels: {severity: ticket, kind: correctness}
+            annotations: {summary: "Messages from {{ $labels.topic }} were dead-lettered", runbook: "make dlq"}
+          # Correctness: never silenced.
+          - alert: Oversold
+            expr: max(reconciliation_findings{check="oversold_units"}) > 0
+            labels: {severity: page, kind: correctness}
+            annotations: {summary: "More units sold than exist: pause the sale", runbook: "docs/04 §4.7 sale.pause"}
+          - alert: PaymentWithoutOrder
+            expr: max(reconciliation_findings{check="payments_without_order"}) > 0
+            for: 2m
+            labels: {severity: page, kind: correctness}
+            annotations: {summary: "PSP took money with no confirmed order after 1 minute"}
+          - alert: ChargedMoreThanOnce
+            expr: max(reconciliation_findings{check="orders_charged_twice"}) > 0
+            labels: {severity: page, kind: correctness}
+            annotations: {summary: "An order was charged more than once", runbook: "docs/04 §4.7 checkout.pause"}
+          - alert: HoldsPastExpiry
+            expr: max(reconciliation_findings{check="holds_past_expiry"}) > 0
+            for: 2m
+            labels: {severity: ticket, kind: correctness}
+            annotations: {summary: "Holds not released 30 s after expiry: is the reaper running?"}
+          - alert: OrdersStuck
+            expr: max(reconciliation_findings{check="orders_stuck_past_deadline"}) > 0
+            for: 5m
+            labels: {severity: ticket, kind: correctness}
+            annotations: {summary: "Orders pending past their payment deadline (includes NEEDS_REVIEW)"}

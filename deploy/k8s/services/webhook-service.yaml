@@ -1,0 +1,38 @@
+# Webhook service: verify the PSP signature, publish to payment.events. No database.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: webhook-service, namespace: ticketing, labels: {app: webhook-service}}
+spec:
+  replicas: 1
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}   # deploys never drop capacity
+  selector: {matchLabels: {app: webhook-service}}
+  template:
+    metadata:
+      labels: {app: webhook-service}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      # > SHUTDOWN_DELAY_SEC + SHUTDOWN_DRAIN_SEC + 5 s; SIGTERM reaches the binary (PID 1, exec-form command)
+      terminationGracePeriodSeconds: 25
+      enableServiceLinks: false
+      containers:
+        - name: webhook
+          image: ticketing/app:dev
+          imagePullPolicy: Never
+          command: [webhook-service]
+          env:
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://tempo:4318"}
+            - {name: TRACE_SAMPLE_RATIO, value: "0.01"}   # new traces kept; journeys, errors and slow requests always
+            - {name: KAFKA_BROKERS, value: "kafka:9092"}
+            - name: PSP_WEBHOOK_SECRET
+              valueFrom: {secretKeyRef: {name: local-credentials, key: psp-webhook-secret}}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 3}
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 250m, memory: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: webhook-service, namespace: ticketing}
+spec: {selector: {app: webhook-service}, ports: [{port: 8080}]}
+---
+# webhook-service: single replica locally, so no PodDisruptionBudget here (with one pod it would block every
+# node drain). The production overlay sets replicas >= 2 and a budget of maxUnavailable: 1.

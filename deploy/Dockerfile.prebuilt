@@ -1,0 +1,6 @@
+# Used by scripts/up.sh when Go is installed on the host: the binaries are
+# cross-compiled there (fast, host build cache) and only copied in. Context: .bin/
+FROM alpine:3.22
+RUN apk add --no-cache git git-daemon ca-certificates
+COPY . /usr/local/bin/
+USER 65534

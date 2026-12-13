@@ -1,0 +1,33 @@
+# In-cluster Git repo that Argo CD watches (`make up` pushes deploy/k8s/{infra,services} to it).
+apiVersion: v1
+kind: Namespace
+metadata: {name: gitops}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gitserver, namespace: gitops}
+spec:
+  selector: {matchLabels: {app: gitserver}}
+  template:
+    metadata: {labels: {app: gitserver}}
+    spec:
+      # > SHUTDOWN_DELAY_SEC + SHUTDOWN_DRAIN_SEC + 5 s; SIGTERM reaches the binary (PID 1, exec-form command).
+      # No rolling surge: the repo is an emptyDir that `make up` / `make gitops-push` refills.
+      terminationGracePeriodSeconds: 25
+      enableServiceLinks: false
+      containers:
+        - name: git
+          image: ticketing/app:dev
+          imagePullPolicy: Never
+          command: [gitserver]
+          env: [{name: HOME, value: /tmp}]
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 2}
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {memory: 128Mi}}
+          volumeMounts: [{name: repo, mountPath: /srv/git}]
+      volumes: [{name: repo, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gitserver, namespace: gitops}
+spec: {selector: {app: gitserver}, ports: [{port: 8080}]}

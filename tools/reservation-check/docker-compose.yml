@@ -1,0 +1,28 @@
+# Redis + the reservation check service + its load test. Run from the repository
+# root with `make check-reservation`.
+name: reservation-check
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+  api:
+    image: reservation-check:local
+    build: {context: ../.., dockerfile: tools/reservation-check/Dockerfile}
+    environment:
+      REDIS_ADDR: redis:6379
+      HOLD_TTL_SEC: "5"   # short so the test can watch unpaid holds expire
+      USER_LIMIT: "2"
+    depends_on:
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/stats"]
+      interval: 2s
+  loadtest:
+    image: reservation-check:local   # built once, by the api service
+    profiles: ["test"]
+    command: ["loadtest", "-url", "http://api:8080", "-hold-ttl", "5s"]
+    depends_on:
+      api: {condition: service_healthy}

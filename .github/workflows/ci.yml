@@ -1,0 +1,27 @@
+# Build, vet, lint, unit tests with the coverage gate, and the reservation check.
+# No deployment steps and no secrets.
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: go build ./...
+      - run: go vet ./...
+      - name: no //nolint anywhere
+        run: "! grep -rn --include='*.go' nolint ."
+      - uses: golangci/golangci-lint-action@v8
+        with: {version: latest}
+      - run: make test
+  check-reservation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make check-reservation

@@ -1,0 +1,67 @@
+# Auth service: sign-up, sign-in, refresh (docs/08). Its own pods, pool, store and
+# limits, apart from the purchase path. Holds the only copy of the signing key.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: auth-service, namespace: ticketing, labels: {app: auth-service}}
+spec:
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}   # deploys never drop capacity
+  selector: {matchLabels: {app: auth-service}}
+  template:
+    metadata:
+      labels: {app: auth-service}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      # > SHUTDOWN_DELAY_SEC + SHUTDOWN_DRAIN_SEC + 5 s; SIGTERM reaches the binary (PID 1, exec-form command)
+      terminationGracePeriodSeconds: 25
+      enableServiceLinks: false
+      containers:
+        - name: auth
+          image: ticketing/app:dev
+          imagePullPolicy: Never
+          command: [auth-service]
+          env:
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://tempo:4318"}
+            - {name: TRACE_SAMPLE_RATIO, value: "0.01"}   # new traces kept; journeys, errors and slow requests always
+            - {name: DYNAMODB_ENDPOINT, value: "http://dynamodb:8000"}
+            - {name: AUTH_SIGNING_KEY_FILE, value: /etc/auth/private.pem}
+            - {name: ACCESS_TOKEN_TTL_SEC, value: "900"}         # 15 min (docs/08)
+            - {name: REFRESH_TOKEN_TTL_SEC, value: "2592000"}    # 30 days, rotated on every use
+            - {name: ARGON2_TIME, value: "1"}                    # docs/08: ~50 ms CPU, 64 MiB per hash
+            - {name: ARGON2_MEMORY_KIB, value: "65536"}
+            - {name: ARGON2_THREADS, value: "1"}
+            - {name: AUTH_HASH_SLOTS, value: "4"}                # the capped sign-in pool: 4 × 64 MiB
+            - {name: POOL_AUTH, value: "64"}
+            - {name: AUTH_FAILURES_MAX, value: "5"}
+            - {name: AUTH_FAILURE_WINDOW_SEC, value: "900"}
+            - {name: AUTH_IP_FAILURES_MAX, value: "50"}          # per pod; production: at the edge
+            - {name: TRUST_PROXY, value: "true"}                 # client IP from X-Forwarded-For (the emulator proxy)
+            - {name: TURNSTILE_VERIFY_URL, value: "http://emulator:8080/turnstile/v0/siteverify"}   # stand-in
+            - {name: DEMO_ROUTES, value: "true"}                 # load-test tokens; never in production
+            - name: TURNSTILE_SECRET
+              valueFrom: {secretKeyRef: {name: local-credentials, key: turnstile-secret}}
+            - name: ADMIN_TOKEN
+              valueFrom: {secretKeyRef: {name: local-credentials, key: admin-token}}
+          volumeMounts: [{name: auth-signing-key, mountPath: /etc/auth, readOnly: true}]
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 3}
+          resources: {requests: {cpu: 100m, memory: 96Mi}, limits: {cpu: "1", memory: 384Mi}}
+      volumes: [{name: auth-signing-key, secret: {secretName: auth-signing-key}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: auth-service, namespace: ticketing}
+spec: {selector: {app: auth-service}, ports: [{port: 8080}]}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: auth-service, namespace: ticketing}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: auth-service}
+  minReplicas: 1
+  maxReplicas: 2
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+# auth-service: single replica locally (HPA 1-2), so no PodDisruptionBudget here (with one pod it would block every
+# node drain). The production overlay sets replicas >= 2 and a budget of maxUnavailable: 1.

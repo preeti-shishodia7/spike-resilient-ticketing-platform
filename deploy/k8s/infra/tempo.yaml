@@ -1,0 +1,48 @@
+# Grafana Tempo, single binary: receives OTLP/HTTP traces from every service and serves
+# them to Grafana and the emulator. Local disk, 2 h retention: a laptop trace store.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: tempo, namespace: ticketing}
+data:
+  tempo.yaml: |
+    server: {http_listen_port: 3200, log_level: warn}
+    distributor:
+      receivers: {otlp: {protocols: {http: {endpoint: "0.0.0.0:4318"}}}}
+    ingester: {max_block_duration: 5m}
+    # Bounded: a load test that keeps every slow or failed request must not outgrow the pod
+    # (unbounded, its write-ahead log grew past the memory limit and replay crash-looped).
+    overrides:
+      defaults:
+        ingestion: {rate_limit_bytes: 4000000, burst_size_bytes: 8000000}
+        global: {max_bytes_per_trace: 1000000}
+    compactor: {compaction: {block_retention: 2h}}
+    storage:
+      trace: {backend: local, local: {path: /var/tempo/traces}, wal: {path: /var/tempo/wal}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: tempo, namespace: ticketing}
+spec:
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: tempo}}
+  template:
+    metadata: {labels: {app: tempo}}
+    spec:
+      enableServiceLinks: false
+      securityContext: {fsGroup: 10001}
+      containers:
+        - name: tempo
+          image: grafana/tempo:2.6.1
+          args: ["-config.file=/etc/tempo/tempo.yaml"]
+          ports: [{containerPort: 3200}, {containerPort: 4318}]
+          readinessProbe: {httpGet: {path: /ready, port: 3200}, periodSeconds: 5}
+          resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 1Gi}}
+          volumeMounts: [{name: config, mountPath: /etc/tempo}, {name: data, mountPath: /var/tempo}]
+      volumes: [{name: config, configMap: {name: tempo}}, {name: data, emptyDir: {sizeLimit: 2Gi}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: tempo, namespace: ticketing}
+spec:
+  selector: {app: tempo}
+  ports: [{name: http, port: 3200}, {name: otlp-http, port: 4318}]

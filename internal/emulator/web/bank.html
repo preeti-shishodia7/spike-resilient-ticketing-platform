@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo Bank · simulated payment challenge</title>
+<style>
+:root{--ink:#14213d;--mut:#6b7590;--acc:#0f766e;--acc2:#14b8a6;--bad:#e11d48;--line:#e3e7ef}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;color:var(--ink);
+  background:linear-gradient(160deg,#ecfdf5,#eff6ff 60%,#f5f3ff)}
+.demo{background:repeating-linear-gradient(45deg,#fde68a,#fde68a 10px,#fcd34d 10px,#fcd34d 20px);color:#78350f;text-align:center;font:600 11px/1 monospace;padding:6px;letter-spacing:.5px}
+header{display:flex;align-items:center;gap:10px;padding:16px 22px;border-bottom:1px solid var(--line);background:#ffffffcc}
+.logo{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--acc),var(--acc2));display:grid;place-items:center;color:#fff;font-weight:800}
+header b{font-size:16px} header span{margin-left:auto;font-size:12px;color:var(--mut)}
+main{padding:22px}
+.card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 10px 30px #14213d14;animation:up .4s both}
+@keyframes up{from{opacity:0;transform:translateY(10px)}}
+.amt{font:700 30px/1 ui-monospace,Menlo,monospace;margin:6px 0 2px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13px;color:var(--mut);margin-top:12px}
+.kv b{color:var(--ink);font:500 12px ui-monospace,Menlo,monospace;word-break:break-all}
+h3{margin:20px 0 6px;font-size:15px}
+p.small{font-size:13px;color:var(--mut);margin:4px 0 12px}
+.otp{display:flex;gap:8px;justify-content:center;margin:14px 0}
+.otp input{width:44px;height:52px;text-align:center;font:700 22px ui-monospace,Menlo,monospace;border:1.5px solid var(--line);border-radius:10px;outline:none;transition:.15s}
+.otp input:focus{border-color:var(--acc2);box-shadow:0 0 0 4px #14b8a622}
+.otp.shake{animation:shake .4s}
+@keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+button{width:100%;border:0;border-radius:12px;padding:13px;font-weight:600;font-size:15px;font-family:inherit;cursor:pointer;transition:.15s;margin-top:8px}
+.pri{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;box-shadow:0 8px 20px #0f766e33}
+.pri:hover{transform:translateY(-1px)}
+.sec{background:#fff;color:var(--bad);border:1.5px solid #fecdd3}
+.timer{font:600 13px ui-monospace,Menlo,monospace;color:var(--mut);text-align:center}
+.err{color:var(--bad);font-size:13px;text-align:center;min-height:18px}
+.phone{width:220px;margin:10px auto;border:8px solid #1f2937;border-radius:30px;padding:16px 12px;background:#f8fafc;text-align:center;box-shadow:0 20px 40px #0003}
+.phone .pin{display:flex;gap:10px;justify-content:center;margin:12px 0}
+.phone .pin i{width:14px;height:14px;border-radius:50%;border:2px solid var(--ink);transition:.15s}
+.phone .pin i.on{background:var(--ink)}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.keys button{margin:0;padding:9px;background:#e2e8f0;color:var(--ink);font-size:16px}
+.done{text-align:center;padding:30px 10px}
+.check{width:86px;height:86px;margin:0 auto 14px;border-radius:50%;display:grid;place-items:center;font-size:44px;color:#fff;animation:pop .5s cubic-bezier(.2,1.6,.4,1) both}
+@keyframes pop{from{transform:scale(.2);opacity:0}}
+.spin{width:44px;height:44px;margin:30px auto;border-radius:50%;border:4px solid var(--line);border-top-color:var(--acc2);animation:r .8s linear infinite}
+@keyframes r{to{transform:rotate(360deg)}}
+.trace{margin-top:14px;text-align:left;font:11px/1.6 ui-monospace,Menlo,monospace;color:var(--mut);background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px}
+</style>
+</head>
+<body>
+<div class="demo">DEMO · SIMULATED BANK PAGE · NO REAL PAYMENT · DO NOT ENTER REAL DETAILS</div>
+<header><div class="logo">D</div><b>Demo Bank</b><span>🔒 secure challenge (simulated)</span></header>
+<main><div class="card" id="view"></div></main>
+<script>
+const $ = s => document.querySelector(s);
+const order = decodeURIComponent(location.pathname.split('/').pop());
+const q = new URLSearchParams(location.search), method = q.get('method') || 'card_otp', qty = +(q.get('qty') || 1), trace = q.get('traceparent') || '';
+const amount = '₹' + (2499 * qty).toLocaleString('en-IN');
+let deadline = 0, tries = 0, done = false;
+
+const head = () => `<div class="small" style="color:var(--mut);font-size:12px">Pay to <b style="color:var(--ink)">Flash Sale Demo</b></div>
+  <div class="amt">${amount}</div><div class="kv"><span>Order</span><b>${order}</b><span>Method</span><b>${method === 'upi' ? 'UPI collect request' : 'Card •••• 4242 (3-D Secure)'}</b></div>`;
+
+function otpView() {
+  $('#view').innerHTML = head() + `<h3>Enter the one-time code</h3>
+    <p class="small">We sent a 6-digit code to your phone ending ••42. <b>Demo code: 123456</b></p>
+    <div class="otp" id="otp">${'<input inputmode="numeric" maxlength="1">'.repeat(6)}</div>
+    <div class="err" id="err"></div><div class="timer" id="timer"></div>
+    <button class="pri" id="ok">Confirm payment</button><button class="sec" id="no">Cancel payment</button>`;
+  const ins = [...document.querySelectorAll('.otp input')]; ins[0].focus();
+  ins.forEach((el, i) => { el.oninput = () => { el.value = el.value.replace(/\D/g, ''); if (el.value && ins[i+1]) ins[i+1].focus(); if (ins.every(x => x.value)) $('#ok').click(); };
+    el.onkeydown = e => { if (e.key === 'Backspace' && !el.value && ins[i-1]) ins[i-1].focus(); }; });
+  ins[0].onpaste = e => { const t = (e.clipboardData.getData('text') || '').replace(/\D/g, '').slice(0, 6); t.split('').forEach((c, i) => ins[i].value = c); e.preventDefault(); if (t.length === 6) $('#ok').click(); };
+  $('#ok').onclick = () => { const code = ins.map(x => x.value).join('');
+    if (code === '123456') return finish(true);
+    tries++; $('#otp').classList.remove('shake'); void $('#otp').offsetWidth; $('#otp').classList.add('shake');
+    ins.forEach(x => x.value = ''); ins[0].focus();
+    if (tries >= 3) return finish(false, 'Too many wrong codes');
+    $('#err').textContent = `Wrong code. ${3 - tries} attempt(s) left.`; };
+  $('#no').onclick = () => finish(false, 'Cancelled by customer');
+}
+
+function upiView() {
+  let pin = '';
+  $('#view').innerHTML = head() + `<h3>Approve in your UPI app</h3>
+    <p class="small">A collect request is waiting on your phone. <b>Demo: any 4-digit PIN.</b></p>
+    <div class="phone"><div style="font-size:12px;color:var(--mut)">UPI · collect request</div><div style="font:700 20px ui-monospace,Menlo">${amount}</div>
+      <div style="font-size:11px;color:var(--mut)">to flashsale@demo</div><div class="pin" id="pin">${'<i></i>'.repeat(4)}</div>
+      <div class="keys">${[1,2,3,4,5,6,7,8,9,'⌫',0,'✓'].map(k => `<button data-k="${k}">${k}</button>`).join('')}</div></div>
+    <div class="timer" id="timer"></div><button class="sec" id="no">Decline</button>`;
+  document.querySelectorAll('.keys button').forEach(b => b.onclick = () => { const k = b.dataset.k;
+    if (k === '⌫') pin = pin.slice(0, -1); else if (k === '✓') { if (pin.length === 4) finish(true); } else if (pin.length < 4) pin += k;
+    document.querySelectorAll('#pin i').forEach((d, i) => d.classList.toggle('on', i < pin.length)); });
+  $('#no').onclick = () => finish(false, 'Declined in UPI app');
+}
+
+async function finish(approved, why = '') {
+  if (done) return; done = true;
+  $('#view').innerHTML = `<div class="spin"></div><p class="small" style="text-align:center">${approved ? 'Authorising with the payment provider…' : 'Telling the payment provider…'}</p>`;
+  await new Promise(r => setTimeout(r, 900));
+  let res = {}; try { const r = await fetch('/psp/complete', {method: 'POST', headers: {'Content-Type': 'application/json', ...(trace ? {traceparent: trace} : {})}, body: JSON.stringify({order_id: order, approved})}); res = await r.json(); } catch (e) { res = {error: String(e)}; }
+  const ok = approved && res.webhook_status === 200;
+  $('#view').innerHTML = `<div class="done"><div class="check" style="background:${ok ? 'linear-gradient(135deg,#10b981,#14b8a6)' : 'linear-gradient(135deg,#e11d48,#f97316)'}">${ok ? '✓' : '✕'}</div>
+    <h3 style="margin:0">${ok ? 'Payment authorised' : 'Payment not completed'}</h3><p class="small">${ok ? 'Returning you to the merchant…' : (why || 'Declined')}</p>
+    <div class="trace">PSP result: <b>${res.event?.result || '–'}</b><br>webhook → webhook-service: HTTP ${res.webhook_status ?? '–'}<br>HMAC signature: ${res.signature || '–'}<br>→ Kafka payment.events → order worker</div></div>`;
+  const msg = {type: 'bank-done', order, approved: ok};
+  try { parent !== window && parent.postMessage(msg, location.origin); } catch {}
+  try { opener && opener.postMessage(msg, location.origin); } catch {}
+}
+
+// The bank page is the PSP's: it never calls the merchant's API. The deadline comes in the link.
+function loadDeadline() { deadline = +new URLSearchParams(location.search).get('deadline') || 0; }
+setInterval(() => { if (!deadline || done || !$('#timer')) return; const left = Math.max(0, (deadline - Date.now())/1000);
+  $('#timer').textContent = `Expires in ${Math.floor(left/60)}:${String(Math.floor(left%60)).padStart(2, '0')}`;
+  if (left <= 0) { done = true; $('#view').innerHTML = head() + '<div class="done"><h3>Time ran out</h3><p class="small">The merchant closes the payment (deadline sweeper) and releases your tickets.</p></div>'; } }, 500);
+
+(method === 'upi' ? upiView : otpView)(); loadDeadline();
+</script>
+</body>
+</html>

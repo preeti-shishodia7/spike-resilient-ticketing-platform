@@ -1,0 +1,34 @@
+# In-cluster load generator: driven from the emulator UI or `make loadtest`.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: loadgen, namespace: ticketing, labels: {app: loadgen}}
+spec:
+  replicas: 1
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}   # deploys never drop capacity
+  selector: {matchLabels: {app: loadgen}}
+  template:
+    metadata:
+      labels: {app: loadgen}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      # > SHUTDOWN_DELAY_SEC + SHUTDOWN_DRAIN_SEC + 5 s; SIGTERM reaches the binary (PID 1, exec-form command)
+      terminationGracePeriodSeconds: 25
+      enableServiceLinks: false
+      containers:
+        - name: loadgen
+          image: ticketing/app:dev
+          imagePullPolicy: Never
+          command: [loadgen]
+          env:
+            - {name: TARGET_URL, value: "http://purchase-service:8080"}
+            - {name: AUTH_URL, value: "http://auth-service:8080"}   # demo-only token route
+            - name: ADMIN_TOKEN
+              valueFrom: {secretKeyRef: {name: local-credentials, key: admin-token}}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 3}
+          resources: {requests: {cpu: 200m, memory: 64Mi}, limits: {cpu: "2", memory: 512Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: loadgen, namespace: ticketing}
+spec: {selector: {app: loadgen}, ports: [{port: 8080}]}

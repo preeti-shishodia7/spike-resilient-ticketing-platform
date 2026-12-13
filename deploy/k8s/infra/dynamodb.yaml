@@ -1,0 +1,49 @@
+# DynamoDB Local: waiting-room tokens and the order-status read model.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dynamodb, namespace: ticketing}
+spec:
+  selector: {matchLabels: {app: dynamodb}}
+  template:
+    metadata: {labels: {app: dynamodb}}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: dynamodb
+          image: amazon/dynamodb-local:latest
+          # JVM sized explicitly: by default a 200m request gives one CPU, the serial collector and a 192 MB
+          # heap, and the in-memory read model then stalls in GC (p99 5-10 s at 2K rps) and is OOM-killed.
+          args: ["-Xmx512m", "-XX:+UseParallelGC", "-XX:ActiveProcessorCount=2", "-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+          ports: [{containerPort: 8000}]
+          readinessProbe: {tcpSocket: {port: 8000}, periodSeconds: 3}
+          resources: {requests: {cpu: 200m, memory: 640Mi}, limits: {memory: 1Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: dynamodb, namespace: ticketing}
+spec: {selector: {app: dynamodb}, ports: [{port: 8000}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dynamodb-admin, namespace: ticketing}
+spec:
+  selector: {matchLabels: {app: dynamodb-admin}}
+  template:
+    metadata: {labels: {app: dynamodb-admin}}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: dynamodb-admin
+          image: aaronshaf/dynamodb-admin:latest
+          env:
+            - {name: DYNAMO_ENDPOINT, value: "http://dynamodb:8000"}
+            - {name: AWS_REGION, value: us-east-1}
+            - {name: AWS_ACCESS_KEY_ID, value: local}
+            - {name: AWS_SECRET_ACCESS_KEY, value: local}
+          ports: [{containerPort: 8001}]
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: dynamodb-admin, namespace: ticketing}
+spec: {selector: {app: dynamodb-admin}, ports: [{port: 8001}]}

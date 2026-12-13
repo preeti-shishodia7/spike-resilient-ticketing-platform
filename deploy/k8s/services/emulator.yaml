@@ -1,0 +1,67 @@
+# Emulator: local UI, mock PSP, operator helpers. Development only.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: emulator, namespace: ticketing, labels: {app: emulator}}
+spec:
+  replicas: 1
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}   # deploys never drop capacity
+  selector: {matchLabels: {app: emulator}}
+  template:
+    metadata: {labels: {app: emulator}}
+    spec:
+      # > SHUTDOWN_DELAY_SEC + SHUTDOWN_DRAIN_SEC + 5 s; SIGTERM reaches the binary (PID 1, exec-form command)
+      terminationGracePeriodSeconds: 25
+      serviceAccountName: emulator   # may patch the purchase-service HPA (pre-warm / scheduled drop), nothing else
+      enableServiceLinks: false
+      containers:
+        - name: emulator
+          image: ticketing/app:dev
+          imagePullPolicy: Never
+          command: [emulator]
+          env:
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://tempo:4318"}
+            - {name: TRACE_SAMPLE_RATIO, value: "0.01"}   # new traces kept; journeys, errors and slow requests always
+            - {name: API_URL, value: "http://purchase-service:8080"}
+            - {name: AUTH_URL, value: "http://auth-service:8080"}
+            - {name: WEBHOOK_URL, value: "http://webhook-service:8080/v1/webhooks/psp/mock"}
+            - {name: LOADGEN_URL, value: "http://loadgen:8080"}
+            - {name: TEMPO_URL, value: "http://tempo:3200"}
+            - {name: PROM_URL, value: "http://kps-prometheus.monitoring:9090"}
+            - name: PSP_WEBHOOK_SECRET    # HMAC key the mock PSP signs webhooks with
+              valueFrom: {secretKeyRef: {name: local-credentials, key: psp-webhook-secret}}
+            - name: ADMIN_TOKEN           # added to /v1/admin/* calls it proxies; never sent to the browser
+              valueFrom: {secretKeyRef: {name: local-credentials, key: admin-token}}
+            - name: TURNSTILE_SECRET      # the Turnstile stand-in checks it
+              valueFrom: {secretKeyRef: {name: local-credentials, key: turnstile-secret}}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 3}
+          resources: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: 500m, memory: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: emulator, namespace: ticketing}
+spec: {selector: {app: emulator}, ports: [{port: 8080}]}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: emulator, namespace: ticketing}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: emulator-prewarm, namespace: ticketing}
+rules:
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    resourceNames: [purchase-service]
+    verbs: [get, patch]
+  # The chaos buttons stop Kafka and PostgreSQL for N seconds (scale to 0, then back to 1).
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [kafka, postgres]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: emulator-prewarm, namespace: ticketing}
+subjects: [{kind: ServiceAccount, name: emulator, namespace: ticketing}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: emulator-prewarm}

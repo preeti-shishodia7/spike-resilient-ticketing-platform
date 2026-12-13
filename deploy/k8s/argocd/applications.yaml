@@ -1,0 +1,26 @@
+# Two Argo CD applications: dependencies and the ticketing services.
+# Automated sync + self-heal: change a manifest, `make gitops-push`, watch it roll out.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: ticketing-infra, namespace: argocd}
+spec:
+  project: default
+  source: {repoURL: "http://gitserver.gitops.svc.cluster.local:8080/deploy.git", targetRevision: main, path: infra}
+  destination: {server: "https://kubernetes.default.svc", namespace: ticketing}
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: ticketing-app, namespace: argocd}
+spec:
+  project: default
+  source: {repoURL: "http://gitserver.gitops.svc.cluster.local:8080/deploy.git", targetRevision: main, path: services}
+  destination: {server: "https://kubernetes.default.svc", namespace: ticketing}
+  # `make prewarm` raises the HPA floor before a scheduled drop; self-heal must not undo it.
+  ignoreDifferences:
+    - {group: autoscaling, kind: HorizontalPodAutoscaler, name: purchase-service, jsonPointers: [/spec/minReplicas]}
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true]
